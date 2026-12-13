@@ -1168,16 +1168,30 @@ proto) case "$2" in
   esac;;
 mode) case "$2" in ru|all) ;; *) err "mode ru|all";; esac
   if is_native "$PROTO"; then native_mode "$PROTO" "$2"; else gen $D/link.txt "$2"; fi;;
+# "Включить" / "Выключить" act on the active protocol only: the other services are not touched.
 on) rm -f $D/tproxy.disabled
   if is_native "$PROTO"; then
-    nat_running "$PROTO" || { nat_start "$PROTO" 1 || err "$(nat_reason "$PROTO")"; }
+    if ! nat_running "$PROTO" || ! nat_listening "$PROTO"; then
+      nat_start "$PROTO" 1 || err "$(nat_reason "$PROTO")"
+    else
+      nat_set "$PROTO"; [ -x "$INITD/$NSVC" ] && "$INITD/$NSVC" enable >/dev/null 2>&1
+    fi
     nat_steer "$PROTO" up || err "could not set up the steering rules"
   else
-    xray_enable; xrestart || err "Xray did not start"
+    xray_enable
+    if pidof xray >/dev/null && xports_up; then au_tproxy; else xrestart || err "Xray did not start"; fi
   fi
   echo OK;;
 off) touch $D/tproxy.disabled
-  if is_native "$PROTO"; then nat_steer "$PROTO" down; else $D/tproxy.sh down; fi
+  if is_native "$PROTO"; then
+    nat_steer "$PROTO" down
+    nat_set "$PROTO"
+    [ -x "$INITD/$NSVC" ] && "$INITD/$NSVC" stop >/dev/null 2>&1
+    [ "$PROTO" = wg ] && { ip rule del oif "$WGIF" lookup 871 2>/dev/null; true; }
+  else
+    $D/tproxy.sh down
+    [ -x "$INITD/xray-client" ] && xstop
+  fi
   echo OK;;
 steer-boot) steer_boot;;
 reactivate) # after an upgrade: rebuild the active native protocol's own config from its saved link and bring it up
