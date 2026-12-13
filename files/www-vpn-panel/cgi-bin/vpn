@@ -133,6 +133,44 @@ BLK
 </div>
 BLK
 }
+# OpenConnect card, laid out like the Naive card: Server and Port stay on the card; Login,
+# Password, the protocol, the group and the server certificate pin live in the Advanced
+# pop-up (same height as the other cards). The saved password is never written into the
+# page: the field stays empty and an empty field keeps it.
+oc_fields(){
+  OJ=$($V oc-show 2>/dev/null)
+  oj(){ printf '%s' "$OJ" | jq -r ".$1 // empty" 2>/dev/null; }
+  if [ -n "$OC_BAD" ]; then
+    O_S=$OC_F_SRV; O_P=$OC_F_PORT; O_U=$OC_F_USER; O_G=$OC_F_GRP; O_PR=$OC_F_PRO; O_C=$OC_F_CERT
+  else
+    O_S=$(oj server); O_P=$(oj port); O_U=$(oj user); O_G=$(oj authgroup); O_PR=$(oj protocol); O_C=$(oj servercert)
+  fi
+  [ -n "$O_PR" ] || O_PR=anyconnect
+  PPH="пароль"; [ "$(oj has_pass)" = true ] && PPH="••••••••"
+  osel(){ [ "$O_PR" = "$1" ] && printf ' selected'; return 0; }
+  # a failed save keeps the pop-up open so the typed values stay in view
+  ADV_O=; ADV_AX=false; [ -n "$OC_BAD" ] && { ADV_O=" open"; ADV_AX=true; }
+  cat <<BLK
+<div class="pf nv oc">
+<label>Сервер <input type=text name=server value="$(printf '%s' "$O_S" | esc)" placeholder="vpn.example.com" autocomplete=off spellcheck=false></label>
+<label>Порт <input type=text name=port value="$(printf '%s' "$O_P" | esc)" inputmode=numeric placeholder="443" autocomplete=off></label>
+<div class="advpop$ADV_O">
+<button type=button class=advbtn aria-expanded="$ADV_AX" aria-haspopup=true aria-controls=oc-adv>Дополнительно<svg class=i aria-hidden=true><use href=#i-chev /></svg></button>
+<div class=advbox id=oc-adv role=group aria-label="Логин, пароль и дополнительные настройки OpenConnect">
+<div class=pf>
+<label>Логин <input type=text name=user value="$(printf '%s' "$O_U" | esc)" autocomplete=off spellcheck=false></label>
+<label>Пароль <span class=pw><input type=password name=pass value="" placeholder="$PPH" title="Если пароль уже сохранён, пустое поле оставит его без изменений" autocomplete=new-password><button type=button class=pwt aria-label="Показать пароль">показать</button></span></label>
+<label>Протокол <select name=protocol><option value=anyconnect$(osel anyconnect)>Cisco AnyConnect / ocserv</option><option value=gp$(osel gp)>Palo Alto GlobalProtect</option><option value=nc$(osel nc)>Juniper Network Connect</option><option value=pulse$(osel pulse)>Pulse Connect Secure</option><option value=f5$(osel f5)>F5 BIG-IP</option><option value=fortinet$(osel fortinet)>Fortinet</option><option value=array$(osel array)>Array Networks</option></select></label>
+<label>Группа <input type=text name=authgroup value="$(printf '%s' "$O_G" | esc)" placeholder="необязательно" autocomplete=off spellcheck=false></label>
+<label class=span2>Отпечаток сертификата сервера <input type=text name=servercert value="$(printf '%s' "$O_C" | esc)" placeholder="pin-sha256:… (необязательно)" autocomplete=off spellcheck=false></label>
+</div>
+<p class=hint>Без отпечатка сертификат сервера проверяется как обычно (Let’s Encrypt и другие доверенные центры). Отпечаток нужен только для самоподписанного сертификата.</p>
+<div class=btns><button type=button class="soft advclose">Готово</button></div>
+</div>
+</div>
+</div>
+BLK
+}
 # One entry of the service row: $1 whitelist key, $2 label, $3 1 if running,
 # $4 tooltip, $5 "disabled" to grey out the restart button. Running = green
 # bold, not running = red bold (only for the active protocol's daemon; an idle
@@ -157,7 +195,7 @@ if [ "$REQUEST_METHOD" != POST ] && [ "$QUERY_STRING" = ip ]; then
   exit 0
 fi
 # GET ?install-status: JSON with installed, version and progress of the four client installs.
-# POST ?install (client=xray|hy2|naive|wg): start one install in the background (button-driven).
+# POST ?install (client=xray|hy2|naive|wg|oc): start one install in the background (button-driven).
 if [ "$REQUEST_METHOD" != POST ] && [ "$QUERY_STRING" = install-status ]; then
   echo "Content-Type: application/json; charset=utf-8"
   echo "Cache-Control: no-store"
@@ -175,6 +213,7 @@ if [ "$REQUEST_METHOD" = POST ] && [ "$QUERY_STRING" = install ]; then
     hy2) $V install hy2 2>&1;;
     naive) $V install naive 2>&1;;
     wg) $V install wg 2>&1;;
+    oc) $V install oc 2>&1;;
     *) echo "ERROR: unknown client";;
   esac
   exit 0
@@ -184,6 +223,7 @@ A=""
 OFF0=0; { [ -f "$D/tproxy.disabled" ] || ! "$V" svc-running >/dev/null 2>&1; } && OFF0=1
 PF_BAD=""
 NV_BAD=""
+OC_BAD=""
 if [ "$REQUEST_METHOD" = POST ]; then
   POST=$(head -c "${CONTENT_LENGTH:-0}")
   A=$(fld action)
@@ -196,6 +236,7 @@ if [ "$REQUEST_METHOD" = POST ]; then
         naive) MSG=$($V restart-svc naive 2>&1);;
         hysteria) MSG=$($V restart-svc hysteria 2>&1);;
         wireguard) MSG=$($V restart-svc wireguard 2>&1);;
+        openconnect) MSG=$($V restart-svc openconnect 2>&1);;
         *) MSG="ERROR: UNKNOWN SERVICE
 HINT: USE THE BUTTON NEXT TO A SERVICE NAME";;
       esac;;
@@ -209,7 +250,7 @@ HINT: USE THE BUTTON NEXT TO A SERVICE NAME";;
 Выходной IP: ${IPX:-?}
 YouTube: $([ "$Y" = 200 ] && echo открывается || echo "код $Y")"
       else MSG="Проверка: соединения нет ❌ (код ${1:-нет ответа})"; fi;;
-    speed) PNX=VLESS; grep -q hy2 $D/proto 2>/dev/null && PNX=Hysteria2; grep -q naive $D/proto 2>/dev/null && PNX=Naive; grep -q wg $D/proto 2>/dev/null && PNX=WireGuard; grep -q socks $D/proto 2>/dev/null && PNX=SOCKS5; grep -q http $D/proto 2>/dev/null && PNX=HTTP; R=$($V probe speed 2>/dev/null)
+    speed) PNX=VLESS; grep -q hy2 $D/proto 2>/dev/null && PNX=Hysteria2; grep -q naive $D/proto 2>/dev/null && PNX=Naive; grep -q wg $D/proto 2>/dev/null && PNX=WireGuard; grep -qx oc $D/proto 2>/dev/null && PNX=OpenConnect; grep -q socks $D/proto 2>/dev/null && PNX=SOCKS5; grep -q http $D/proto 2>/dev/null && PNX=HTTP; R=$($V probe speed 2>/dev/null)
       set -- $R
       if [ "${2%.*}" -gt 100000 ] 2>/dev/null; then MSG="Скорость ($PNX): $(awk "BEGIN{printf \"%.1f\", $1*8/1000000}") Мбит/с (скачано $(awk "BEGIN{printf \"%.1f\", $2/1048576}") МБ)"
       else MSG="Скорость: не удалось измерить ❌"; fi;;
@@ -250,6 +291,19 @@ YouTube: $([ "$Y" = 200 ] && echo открывается || echo "код $Y")"
       esac
       rm -f $IN $OUT $SUBF; NV_F_PASSV=
       case "$MSG" in *ERROR*) [ -n "$NV_BAD" ] || NV_BAD=1;; esac;;
+    ocsave)
+      # OpenConnect card: fields -> key=value file (0600, never on a command line) -> vpn.sh ocsave.
+      umask 077
+      one(){ ud "$(fld "$1")" | tr -d '\r\n'; }
+      OC_F_SRV=$(one server); OC_F_PORT=$(one port); OC_F_USER=$(one user); OC_F_PASSV=$(one pass)
+      OC_F_GRP=$(one authgroup); OC_F_CERT=$(one servercert)
+      OC_F_PRO=$(one protocol); case "$OC_F_PRO" in anyconnect|gp|nc|pulse|f5|fortinet|array) ;; *) OC_F_PRO=anyconnect;; esac
+      IN=/tmp/cgi-oc.in
+      printf 'server=%s\nport=%s\nuser=%s\npass=%s\nauthgroup=%s\nprotocol=%s\nservercert=%s\n' \
+        "$OC_F_SRV" "$OC_F_PORT" "$OC_F_USER" "$OC_F_PASSV" "$OC_F_GRP" "$OC_F_PRO" "$OC_F_CERT" > $IN
+      MSG=$($V ocsave $IN 2>&1)
+      rm -f $IN; OC_F_PASSV=
+      case "$MSG" in *ERROR*) OC_BAD=1;; esac;;
     save|hy2save|wgsave|update)
       # One form per protocol card: link field + auto-update row + two buttons.
       AP=$(fld proto)
@@ -308,7 +362,7 @@ YouTube: $([ "$Y" = 200 ] && echo открывается || echo "код $Y")"
   esac
   case "$A" in
     test|speed|update|naiveupdate) ;;
-    save|hy2save|wgsave|naivesave|sockssave|httpsave)
+    save|hy2save|wgsave|naivesave|ocsave|sockssave|httpsave)
       # "Подключить": while the VPN is off the settings are only saved and the protocol chosen;
       # while it is on, "Подключено" only after traffic really passes through the server.
       case "$MSG" in *ERROR*) ;; *)
@@ -344,6 +398,7 @@ case "$S_proto" in
   hy2) PN=Hysteria2;;
   naive) PN=Naive;;
   wg) PN=WireGuard;;
+  oc) PN=OpenConnect;;
   socks) PN=SOCKS5;;
   http) PN=HTTP;;
   vless) PN=VLESS;;
@@ -352,7 +407,7 @@ esac
 LINK=$(field_raw vless | esc)
 case "$S_proto" in
   hy2) F=$D/hy2.txt;;
-  naive|wg|socks|http) F=;;
+  naive|wg|oc|socks|http) F=;;
   *) F=$D/link.txt;;
 esac
 # Status card: "Server:" is the active protocol's configured server host only (a bare IP
@@ -374,6 +429,10 @@ if [ -n "$F" ]; then
 elif [ "$S_proto" = naive ]; then
   NSJ=$($V naive-show 2>/dev/null)
   SRVH=$(printf '%s' "$NSJ" | jq -r '.host // empty' 2>/dev/null); SRVP=$(printf '%s' "$NSJ" | jq -r '.port // empty' 2>/dev/null)
+elif [ "$S_proto" = oc ]; then
+  OSJ=$($V oc-show 2>/dev/null)
+  SRVH=$(printf '%s' "$OSJ" | jq -r '.server // empty' 2>/dev/null); SRVP=$(printf '%s' "$OSJ" | jq -r '.port // empty' 2>/dev/null)
+  [ -n "$SRVP" ] || SRVP=443
 elif [ "$S_proto" = socks ] || [ "$S_proto" = http ]; then
   SRVH=$(jq -r '.address // empty' $D/$S_proto.json 2>/dev/null); SRVP=$(jq -r '.port // empty | tostring' $D/$S_proto.json 2>/dev/null)
 else
@@ -384,7 +443,8 @@ HOST=$(printf '%s' "$SRVH" | esc); [ -n "$HOST" ] || HOST="—"
 SRVP=$(printf '%s' "$SRVP" | tr -cd '0-9,-' | head -c 40)
 # All services behind the VPN cards, always listed. Xray = xray-client, Naive =
 # naive-client, Hysteria = hysteria-client, WireGuard = wireguard-client (kernel
-# interface wg-aurora; running means the interface is up).
+# interface wg-aurora; running means the interface is up), OpenConnect = openconnect-client
+# (tun interface oc-aurora; running means the server gave it an address).
 if [ "${S_inst_xray:-0}" != 1 ]; then T_X="не установлен"
 elif [ "$S_running" = 1 ]; then T_X="работает"
 else T_X="не запущен"; fi
@@ -397,11 +457,17 @@ if [ "${S_inst_wireguard:-0}" != 1 ]; then T_W="не установлен (на�
 elif [ "${S_wg_conf:-0}" != 1 ]; then T_W="конфиг не сохранён"
 elif [ "${S_wireguard:-0}" = 1 ]; then T_W="работает"; W_UP=1; W_DIS=
 else T_W="не запущен"; W_DIS=; fi
+O_UP=0; O_DIS=disabled
+if [ "${S_inst_openconnect:-0}" != 1 ]; then T_O="не установлен (нажмите «Установить OpenConnect»)"
+elif [ "${S_oc_conf:-0}" != 1 ]; then T_O="настройки не сохранены"
+elif [ "${S_openconnect:-0}" = 1 ]; then T_O="работает"; O_UP=1; O_DIS=
+else T_O="не запущен"; O_DIS=; fi
 # A daemon that is not running and is not the active protocol's is idle on purpose: grey, not red.
 case "$S_proto" in vless|socks|http) A_X=1;; *) A_X=0;; esac
 [ "$S_proto" = naive ] && A_N=1 || A_N=0
 [ "$S_proto" = hy2 ] && A_H=1 || A_H=0
 [ "$S_proto" = wg ] && A_W=1 || A_W=0
+[ "$S_proto" = oc ] && A_O=1 || A_O=0
 idle_state(){ # $1 up(0|1) $2 tooltip $3 active(0|1) $4 installed-and-configured(0|1) -> 1 | 0 | 2 ; tooltip via T_IDLE
   [ "$1" = 1 ] && { echo 1; return; }
   [ "$4" = 1 ] && [ "$3" = 0 ] && { echo 2; return; }
@@ -412,11 +478,13 @@ X_OK=0; [ "${S_inst_xray:-0}" = 1 ] && X_OK=1
 N_OK=0; [ "${S_inst_naive:-0}" = 1 ] && N_OK=1
 H_OK=0; [ "${S_inst_hysteria:-0}" = 1 ] && H_OK=1
 W_OK=0; [ "${S_inst_wireguard:-0}" = 1 ] && [ "${S_wg_conf:-0}" = 1 ] && W_OK=1
+O_OK=0; [ "${S_inst_openconnect:-0}" = 1 ] && [ "${S_oc_conf:-0}" = 1 ] && O_OK=1
 [ "$(idle_state "$X_UP" x "$A_X" "$X_OK")" = 2 ] && { X_UP=2; T_X="остановлен: не активный протокол"; }
 [ "$(idle_state "$N_UP" x "$A_N" "$N_OK")" = 2 ] && { N_UP=2; T_N="остановлен: не активный протокол"; }
 [ "$(idle_state "$H_UP" x "$A_H" "$H_OK")" = 2 ] && { H_UP=2; T_H="остановлен: не активный протокол"; }
 [ "$(idle_state "$W_UP" x "$A_W" "$W_OK")" = 2 ] && { W_UP=2; T_W="остановлен: не активный протокол"; }
-SVC="$(svc_item xray Xray "$X_UP" "$T_X") / $(svc_item naive Naive "$N_UP" "$T_N") / $(svc_item hysteria Hysteria "$H_UP" "$T_H") / $(svc_item wireguard WireGuard "$W_UP" "$T_W" "$W_DIS")"
+[ "$(idle_state "$O_UP" x "$A_O" "$O_OK")" = 2 ] && { O_UP=2; T_O="остановлен: не активный протокол"; }
+SVC="$(svc_item xray Xray "$X_UP" "$T_X") / $(svc_item naive Naive "$N_UP" "$T_N") / $(svc_item hysteria Hysteria "$H_UP" "$T_H") / $(svc_item wireguard WireGuard "$W_UP" "$T_W" "$W_DIS") / $(svc_item openconnect OpenConnect "$O_UP" "$T_O" "$O_DIS")"
 # Transparent mode is green only when the active protocol really passes traffic (the same check
 # the Test button uses). Steering on but not passing traffic is a red ERROR with a banner.
 case "$S_proto" in socks|http) PNH=XRAY;; *) PNH=$(printf '%s' "$PN" | tr a-z A-Z);; esac
@@ -436,6 +504,7 @@ case "$HEALTH" in
         hy2) HOW="CHECK THE SERVER, THE PASSWORD AND THE PORT IN THE LINK. HYSTERIA USES UDP, SO IT STOPS WORKING WHEN A PROVIDER BLOCKS UDP. TRY ANOTHER PROTOCOL OR PORT";;
         naive) HOW="CHECK THE SERVER, THE PORT AND THE LOGIN AND PASSWORD IN THE LINK, AND THAT THE SERVER IS UP. THEN PRESS THE RESTART BUTTON NEXT TO NAIVE";;
         wg) HOW="CHECK THE ENDPOINT AND THE KEYS IN THE CONFIG, AND THAT THE SERVER IS UP. THEN PRESS THE RESTART BUTTON NEXT TO WIREGUARD";;
+        oc) HOW="CHECK THE SERVER, THE PORT, THE LOGIN AND THE PASSWORD ON THE OPENCONNECT CARD, AND THAT THE SERVER IS UP. THEN PRESS THE RESTART BUTTON NEXT TO OPENCONNECT";;
         *) HOW="CHECK THE SERVER ADDRESS, PORT AND KEYS IN THE LINK, AND THAT THE SERVER IS UP. THEN PRESS THE RESTART BUTTON NEXT TO XRAY";;
       esac
     fi;;
@@ -531,7 +600,7 @@ button.rb svg.i{transition:transform 300ms var(--ease)}
 .c.act{box-shadow:0 1px 0 rgba(255,255,255,.9) inset,0 0 0 2px rgba(23,104,207,.55),0 18px 36px -20px rgba(24,84,150,.5)}
 .ch{display:flex;align-items:center;gap:12px;margin-bottom:12px}
 .pi{display:grid;place-items:center;flex:none;width:42px;height:42px;border-radius:13px;color:#fff;font-weight:700;font-size:15px;letter-spacing:.01em;background:linear-gradient(145deg,#59b0f7,#1768cf);box-shadow:0 1px 0 rgba(255,255,255,.4) inset}
-.pi-hy{background:linear-gradient(145deg,#7fb6ff,#3f6fdc)}.pi-nv{background:linear-gradient(145deg,#4fd0cf,#128fa8)}.pi-wg{background:linear-gradient(145deg,#8f9cf7,#4a55c9)}.pi-px{background:linear-gradient(145deg,#8fb3d1,#4a6f92)}
+.pi-hy{background:linear-gradient(145deg,#7fb6ff,#3f6fdc)}.pi-nv{background:linear-gradient(145deg,#4fd0cf,#128fa8)}.pi-wg{background:linear-gradient(145deg,#8f9cf7,#4a55c9)}.pi-oc{background:linear-gradient(145deg,#6fc4f5,#1f7fd1)}.pi-px{background:linear-gradient(145deg,#8fb3d1,#4a6f92)}
 .ct b{display:block;font-size:16px;font-weight:650;line-height:1.25}
 .ct small{display:block;font-size:13px;color:var(--mut)}
 .badge{margin-left:auto;display:inline-flex;align-items:center;gap:7px;padding:4px 12px 4px 10px;border-radius:999px;background:var(--okbg);color:var(--ok);font-size:12.5px;font-weight:650;white-space:nowrap}
@@ -614,6 +683,7 @@ textarea{height:68px;font-size:13px}.pf textarea.hdr{height:68px}
 button.pwt,button.advbtn{height:42px}
 .aiv select{height:40px;font-size:14px}
 .grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+.grid.vpn{grid-auto-rows:1fr}
 .pf{grid-template-columns:1fr 1fr}
 .btns button{flex:0 1 auto}
 .modef>button{width:auto}
@@ -681,8 +751,9 @@ cat <<HTML
 <div class="c ic" data-p=hy2><button type=button class=ib data-p=hy2><svg class=i aria-hidden=true><use href=#i-down /></svg>Установить Hysteria 2</button><div class=ibar><div class=ifill></div></div><div class=ipct>&nbsp;</div><div class=itxt>проверяю&hellip;</div></div>
 <div class="c ic" data-p=naive><button type=button class=ib data-p=naive><svg class=i aria-hidden=true><use href=#i-down /></svg>Установить Naive</button><div class=ibar><div class=ifill></div></div><div class=ipct>&nbsp;</div><div class=itxt>проверяю&hellip;</div></div>
 <div class="c ic" data-p=wg><button type=button class=ib data-p=wg><svg class=i aria-hidden=true><use href=#i-down /></svg>Установить WireGuard</button><div class=ibar><div class=ifill></div></div><div class=ipct>&nbsp;</div><div class=itxt>проверяю&hellip;</div></div>
+<div class="c ic" data-p=oc><button type=button class=ib data-p=oc><svg class=i aria-hidden=true><use href=#i-down /></svg>Установить OpenConnect</button><div class=ibar><div class=ifill></div></div><div class=ipct>&nbsp;</div><div class=itxt>проверяю&hellip;</div></div>
 </div>
-<p class=hint style="text-align:center">Каждый клиент — официальная сборка от разработчика, ставится отдельной программой. Вместе с Naive ставится и dnsproxy, его DNS-помощник.</p>
+<p class=hint style="text-align:center">Каждый клиент — официальная сборка от разработчика, ставится отдельной программой. Вместе с Naive ставится и dnsproxy, его DNS-помощник. OpenConnect — пакет openconnect из репозитория OpenWrt, ставится вместе с панелью.</p>
 </div>
 <div class=sec>
 <h3>Протоколы VPN</h3>
@@ -717,6 +788,11 @@ AllowedIPs = 0.0.0.0/0"
 au_row wg
 cat <<HTML
 <div class=btns><button type=submit name=action value=wgsave>Подключить WireGuard</button><button type=submit name=action value=update class=soft><svg class=i aria-hidden=true><use href=#i-sync /></svg>Обновить сейчас</button></div></form></div>
+<div class="c$(actc oc)"><form method=post><input type=hidden name=proto value=oc><div class=ch><span class="pi pi-oc">OC</span><div class=ct><b>OpenConnect</b><small>Cisco AnyConnect / ocserv</small></div>$(badge oc)</div>
+HTML
+oc_fields
+cat <<HTML
+<div class=btns><button type=submit name=action value=ocsave>Подключить OpenConnect</button></div></form></div>
 </div>
 </div>
 <div class=sec>

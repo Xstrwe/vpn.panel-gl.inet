@@ -14,6 +14,7 @@ The VPN clients are not inside the `.ipk`. After the panel is installed, the **I
 | Hysteria 2 | **Install Hysteria 2** | the official `hysteria` client at `/usr/bin/hysteria` |
 | Naive | **Install Naive** | the official `naive` client at `/usr/bin/naive` **and** `dnsproxy` from AdGuard, which Naive's service uses to send DNS through the tunnel. Both are installed by the one button (needs `xz`, which the button installs if it is missing) |
 | WireGuard | **Install WireGuard** | `kmod-wireguard`, `wireguard-tools` and `ip-full` from the firmware's package manager (opkg) |
+| OpenConnect | installed with the panel (package dependency); **Install OpenConnect** only repairs it | `openconnect` (with `vpnc-scripts`, `kmod-tun`) and `ip-full` from opkg |
 
 The “everything except Russian sites” split also reads `/usr/share/xray/geoip.dat`. Without Xray and the geo files you can still open the page, but you cannot connect VLESS, SOCKS5 or HTTP, and country-based split will not work.
 
@@ -142,6 +143,7 @@ In the **VPN** section, paste into the matching card and press its **Connect …
 | **vless:// link** | a `vless://…` link, or an `http(s)://` subscription URL | **Connect VLESS** |
 | **hysteria2:// link** | a `hysteria2://…` or `hy2://…` link, or a subscription URL | **Connect Hysteria2** |
 | **Naive** | separate fields from the official NaiveProxy client config: **Server**, **Port** (443 if empty), **Username**, **Password**, **Scheme** (`https` or `quic`); optional **Advanced** keys (see below) | **Connect Naive** |
+| **OpenConnect** card: Server, Port; under **Advanced** Login, Password, Protocol (AnyConnect / ocserv by default), Group, server certificate pin | a Cisco AnyConnect or ocserv server (the pin is only needed for a self-signed certificate; an empty password keeps the saved one) | **Connect OpenConnect** |
 | **WireGuard config (.conf)** | a standard WireGuard config (`[Interface]` with `PrivateKey` and `Address`, `[Peer]` with `PublicKey` and `Endpoint`; `AllowedIPs` defaults to `0.0.0.0/0` if omitted) | **Connect WireGuard** |
 
 **Connect …** saves the card and makes that protocol the active one. If transparent mode was not turned off earlier, steering for the LAN is brought up as well. If the new protocol does not come up, its files and the previously active protocol are restored.
@@ -178,6 +180,7 @@ From the command line (write the link or config to a file first; never put real 
                                       #   the saved one) or a naive+https:// link; writes /etc/naive/config.json, connects Naive
 /etc/panel/vpn.sh naive-show          # the Naive fields as JSON (never the password)
 /etc/panel/vpn.sh wgsave <file>       # save a WireGuard .conf and connect WireGuard
+/etc/panel/vpn.sh ocsave <file>       # key=value lines server, port, user, pass, authgroup, protocol, servercert; connect OpenConnect
 /etc/panel/vpn.sh store vless|hy2|naive|wg|socks|http <file>   # save only, do not switch
 ```
 
@@ -349,7 +352,7 @@ This removes the panel, its uhttpd section and the autoupdate cron line. It does
 /etc/panel/vpn.sh save|hy2save|naivesave|wgsave <file>
 /etc/panel/vpn.sh store vless|hy2|naive|wg|socks|http <file>
 /etc/panel/vpn.sh restart
-/etc/panel/vpn.sh restart-svc xray|naive|hysteria|wireguard
+/etc/panel/vpn.sh restart-svc xray|naive|hysteria|wireguard|openconnect
 /etc/panel/vpn.sh client-update xray|hysteria|naive|wireguard check|install
 /etc/panel/vpn.sh install xray|hy2|naive|wg
 /etc/panel/vpn.sh install-status [xray|hy2|naive|wg]

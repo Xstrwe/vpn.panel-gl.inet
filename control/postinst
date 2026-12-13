@@ -13,6 +13,10 @@ if [ -f "$OWN" ]; then
 fi
 
 mkdir -p /etc/xray
+# OpenConnect settings live here (0700: the saved password is in config.json).
+mkdir -p /etc/openconnect && chmod 700 /etc/openconnect
+# The OpenConnect client comes from the openconnect package (a dependency); its start
+# script is not enabled here: vpn.sh enables it only when OpenConnect is the active protocol.
 
 # The backend script moved from /etc/xray/vless.sh to /etc/panel/vpn.sh. The old file belongs
 # to the package (it is not user state and not a conffile) and opkg normally removes it
@@ -79,7 +83,7 @@ rm -rf /www-aurora /usr/libexec/aurora-panel
 # the boot hook that does so after a reboot is enabled. Xray is not touched.
 /etc/init.d/aurora-steer enable >/dev/null 2>&1 || true
 case "$(cat /etc/xray/proto 2>/dev/null)" in
-	hy2|naive|wg)
+	hy2|naive|wg|oc)
 		/etc/panel/vpn.sh reactivate >/dev/null 2>&1 || echo "WARNING: could not bring the active protocol up as its own service; press Connect on the panel page." ;;
 esac
 

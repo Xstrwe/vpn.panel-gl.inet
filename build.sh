@@ -35,12 +35,15 @@ chmod 755 "$DATA/www-vpn-panel/cgi-bin/vpn" \
           "$DATA/etc/init.d/hysteria-client" \
           "$DATA/etc/init.d/naive-client" \
           "$DATA/etc/init.d/wireguard-client" \
+          "$DATA/etc/init.d/openconnect-client" \
           "$DATA/etc/init.d/aurora-steer" \
           "$DATA/usr/libexec/vpn-panel/aurora-split.sh" \
           "$DATA/usr/libexec/vpn-panel/aurora-geoip.sh" \
           "$DATA/usr/libexec/vpn-panel/client-update.sh" \
           "$DATA/usr/libexec/vpn-panel/install-naive.sh" \
           "$DATA/usr/libexec/vpn-panel/install-client.sh" \
+          "$DATA/usr/libexec/vpn-panel/oc-run.sh" \
+          "$DATA/usr/libexec/vpn-panel/oc-script.sh" \
           "$DATA/usr/libexec/vpn-panel/autoupdate-run.sh"
 
 # Syntax-check shipped shell scripts (POSIX sh).
@@ -52,11 +55,14 @@ for s in \
   "$DATA/etc/init.d/hysteria-client" \
   "$DATA/etc/init.d/naive-client" \
   "$DATA/etc/init.d/wireguard-client" \
+  "$DATA/etc/init.d/openconnect-client" \
   "$DATA/etc/init.d/aurora-steer" \
   "$DATA/usr/libexec/vpn-panel/aurora-split.sh" \
   "$DATA/usr/libexec/vpn-panel/aurora-geoip.sh" \
   "$DATA/usr/libexec/vpn-panel/client-update.sh" \
   "$DATA/usr/libexec/vpn-panel/install-naive.sh" \
+  "$DATA/usr/libexec/vpn-panel/oc-run.sh" \
+  "$DATA/usr/libexec/vpn-panel/oc-script.sh" \
   "$DATA/usr/libexec/vpn-panel/autoupdate-run.sh" \
   "$DATA/usr/libexec/vpn-panel/autoupdate-lib.sh" \
   "$DATA/usr/libexec/vpn-panel/install-client.sh" \
@@ -75,7 +81,7 @@ for f in \
   etc/xray/socks.json etc/xray/http.json \
   etc/xray/server_ip etc/xray/mode etc/xray/proto \
   etc/xray/httpd.conf etc/hysteria/client.yaml \
-  etc/naive/config.json
+  etc/naive/config.json etc/openconnect/config.json etc/openconnect/server_ip
 do
   if [ -e "$DATA/$f" ]; then
     echo "ERROR: refusing to ship user-state file $f" >&2
@@ -216,6 +222,9 @@ if [ -x "$ROOT/tests/naive-fields.sh" ]; then
 fi
 if [ -x "$ROOT/tests/panel-ui.sh" ]; then
   "$ROOT/tests/panel-ui.sh" || { echo "ERROR: panel UI tests failed" >&2; exit 1; }
+fi
+if [ -x "$ROOT/tests/openconnect.sh" ]; then
+  VPN_PANEL_IN_BUILD=1 "$ROOT/tests/openconnect.sh" || { echo "ERROR: OpenConnect tests failed" >&2; exit 1; }
 fi
 
 echo "Built $FEED/$IPK_NAME"
