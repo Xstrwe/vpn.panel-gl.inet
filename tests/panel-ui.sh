@@ -985,7 +985,7 @@ else
 fi
 # Naive: saved with its own config (SOCKS + transparent redir), its own server address file; Hysteria is stopped.
 printf 'naive+https://user:pass@192.0.2.31:8445\n' > "$TMP/naive.link"
-nreset
+nreset; echo hysteria > "$TMP/pidof.state"   # Hysteria (the active protocol) is running: the VPN is on
 o=$(nenv "$SH" naivesave "$TMP/naive.link" 2>&1 || true)
 if [ "$o" = OK ] && [ "$(cat "$D/proto")" = naive ] && [ ! -e "$D/xrestart.log" ] && cmp -s "$D/config.json" "$TMP/config.keep" \
    && cmp -s "$TMP/etc-hy/client.yaml" "$TMP/hy.keep" \
@@ -1012,7 +1012,7 @@ fi
 # A failing connectivity check restores the target's files, keeps the previous protocol, stops the target.
 cp "$TMP/etc-na/config.json" "$TMP/na.keep"
 printf 'naive+https://other:pw@192.0.2.99:9443\n' > "$TMP/naive2.link"
-nreset
+nreset; : > "$TMP/wgup.state"   # WireGuard (the active protocol) is up: the VPN is on
 o=$(nenv env VLESS_AU_PROBE="$TMP/hooks/probe-fail.sh" "$SH" naivesave "$TMP/naive2.link" 2>&1 || true)
 if printf '%s\n' "$o" | grep -q '^ERROR: Naive started but has no connectivity' && printf '%s\n' "$o" | grep -q 'previous setup was restored' \
    && [ "$(cat "$D/proto")" = wg ] && cmp -s "$TMP/etc-na/config.json" "$TMP/na.keep" && [ "$(cat "$TMP/etc-na/server_ip")" = 192.0.2.31 ] \

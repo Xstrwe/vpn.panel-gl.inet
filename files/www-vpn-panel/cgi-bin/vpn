@@ -181,6 +181,7 @@ if [ "$REQUEST_METHOD" = POST ] && [ "$QUERY_STRING" = install ]; then
 fi
 MSG=""
 A=""
+OFF0=0; { [ -f "$D/tproxy.disabled" ] || ! "$V" svc-running >/dev/null 2>&1; } && OFF0=1
 PF_BAD=""
 NV_BAD=""
 if [ "$REQUEST_METHOD" = POST ]; then
@@ -305,7 +306,23 @@ YouTube: $([ "$Y" = 200 ] && echo открывается || echo "код $Y")"
         PF_SNI=$SNI; PF_TLS=$TLS; PF_INS=$INS;;
       esac;;
   esac
-  case "$A" in test|speed|update|naiveupdate) ;; *) case "$MSG" in *ERROR*) ;; *) MSG="Готово";; esac;; esac
+  case "$A" in
+    test|speed|update|naiveupdate) ;;
+    save|hy2save|wgsave|naivesave|sockssave|httpsave)
+      # "Подключить": while the VPN is off the settings are only saved and the protocol chosen;
+      # while it is on, "Подключено" only after traffic really passes through the server.
+      case "$MSG" in *ERROR*) ;; *)
+        if [ "$OFF0" = 1 ]; then MSG="Сначала запустите службу"
+        else
+          rm -f "${VLESS_HEALTH_CACHE:-/tmp/aurora-health}"
+          case "$($V health 2>/dev/null)" in
+            ok) MSG="Подключено";;
+            *) MSG="ERROR: Настройки применены, но соединения с сервером нет. Проверьте сервер, порт и данные подключения.";;
+          esac
+        fi;;
+      esac;;
+    *) case "$MSG" in *ERROR*) ;; *) MSG="Готово";; esac;;
+  esac
 fi
 WHY=""; HOW=""
 if [ "$A" = restartsvc ]; then
