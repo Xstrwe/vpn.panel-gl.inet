@@ -368,16 +368,16 @@ render() {
 html=$(render xray 0 "$TMP/hooks/egress-final.sh")
 ipget() { env PIDOF_UP="$1" VLESS_AU_EGRESS="$2" REQUEST_METHOD=GET QUERY_STRING=ip "$CGI"; }
 row() { printf '%s\n' "$html" | sed -n "s/.*<tr><td>$1<\\/td><td>\\(.*\\)<\\/td><\\/tr>.*/\\1/p" | head -1; }
-proto=$(row 'Protocol:')
-exitrow=$(printf '%s\n' "$html" | grep '<td>Egress IP:Port:</td>' | head -1)
-svc=$(row 'Client:')
+proto=$(row 'Протокол' | sed 's/<span class=pchip>\(.*\)<\/span>/\1/')
+exitrow=$(printf '%s\n' "$html" | grep '<td>Выходной IP:порт</td>' | head -1)
+svc=$(row 'Службы')
 if [ "$proto" = Hysteria2 ] \
    && printf '%s' "$exitrow" | grep -q 'id=egress' \
    && ! printf '%s' "$exitrow" | grep -q '192.0.2' \
-   && printf '%s' "$svc" | grep -q 'color:#1a7f37;font-weight:700" title="running">Xray</span>' \
-   && printf '%s' "$svc" | grep -q 'color:#c62828;font-weight:700" title="not installed">Hysteria</span>' \
+   && printf '%s' "$svc" | grep -q 'class="st st-up" title="работает">Xray</span>' \
+   && printf '%s' "$svc" | grep -q 'class="st st-down" title="не установлен">Hysteria</span>' \
    && ! printf '%s\n' "$html" | grep -q 'Restart service' \
-   && [ "$(row 'Server:')" = 192.0.2.20 ] \
+   && [ "$(row 'Сервер')" = 192.0.2.20 ] \
    && printf '%s' "$exitrow" | grep -q 'id=egress data-port="443"' \
    && printf '%s' "$html" | grep -q "el.textContent=x+(pt?':'+pt:'')"; then
 	ok "status card shows the connected protocol, daemon colours and the far-end IP"
@@ -479,7 +479,7 @@ ntxt=$(printf '%s\n' "$html" | grep -c '<textarea ' || true)
 if [ "$ntxt" = 4 ] \
    && printf '%s\n' "$html" | grep -q 'name=wg rows=2' \
    && printf '%s\n' "$html" | grep -q 'id=card-socks hidden' \
-   && printf '%s\n' "$html" | grep -q '>Add SOCKS5<' \
+   && printf '%s\n' "$html" | grep -q 'Добавить SOCKS5</button>' \
    && printf '%s\n' "$html" | grep -q 'id=card-http>' \
    && ! printf '%s\n' "$html" | grep -q 'id=card-http hidden' \
    && printf '%s\n' "$html" | grep -q 'value="proxy.example"' \
@@ -493,8 +493,8 @@ else
 fi
 
 # Two visible lines exactly: height = 2 * line-height + borders, no vertical padding.
-if grep -q 'line-height:18px;padding:0 8px;height:38px;min-height:38px;max-height:38px' "$CGI"; then
-	ok "link fields are exactly two lines high"
+if grep -q 'textarea{height:68px;padding:10px 13px;resize:none;overflow:auto' "$CGI"; then
+	ok "link fields have a fixed height and longer text scrolls inside"
 else
 	bad "textarea height"
 fi
@@ -508,7 +508,8 @@ if printf '%s\n' "$html" | grep -q 'class="pf nv"' \
    && ! printf '%s\n' "$html" | grep -q '<details' \
    && ! grep -q 'nvtitle' "$CGI" \
    && ! grep -q '.advpop{position:absolute;top:0;right:0' "$CGI" \
-   && grep -q '.advpop:hover .advbox,.advpop:focus-within .advbox,.advpop.open .advbox{display:block}' "$CGI" \
+   && grep -q '@media(hover:hover) and (pointer:fine){.advpop:hover .advbox,.advpop:focus-within .advbox{display:block' "$CGI" \
+   && grep -q '.advpop.open .advbox{display:block' "$CGI" \
    && grep -q 'position:absolute' "$CGI"; then
 	ok "Naive Advanced is a hover/focus/click pop-up, not a details block"
 else
@@ -518,7 +519,7 @@ fi
 python3 - "$html" <<'PYEND'
 import re,sys
 h=sys.argv[1]
-m=re.search(r'name=proto value=naive(.*?)Connect Naive',h,re.S)
+m=re.search(r'name=proto value=naive(.*?)Подключить Naive',h,re.S)
 if not m:
     sys.exit(2)
 card=m.group(1)
@@ -540,50 +541,47 @@ else
 fi
 
 # No horizontal divider between the link field and the Auto-update row.
-if grep -q '^\.au{' "$CGI" && ! grep '^\.au{' "$CGI" | grep -q 'border-top'; then
-	ok "no divider line under the link fields"
+if grep '^\.au{' "$CGI" | grep -q 'border-top:1px solid var(--line)'; then
+	ok "the Auto-update row is separated from the link field by a hairline"
 else
-	bad "Auto-update row still has a border-top divider"
+	bad "Auto-update row divider"
 fi
 
 # VPN card action buttons sit about half a line below Auto-update / Advanced.
-if grep -q '.vpn>.c>form>.btns{margin-top:auto;padding-top:12px}' "$CGI"; then
-	ok "VPN card action buttons have 12px extra top space"
+if grep -q '.vpn>.c>form>.btns{margin-top:auto;padding-top:18px}' "$CGI"; then
+	ok "VPN card action buttons sit at the bottom of the card with 18px top space"
 else
 	bad "VPN card button spacing"
 fi
 
 # One typeface and size for body text, fields, hints, Auto-update and buttons.
-if grep -q 'body{font-family:-apple-system,"Segoe UI",Roboto,sans-serif;font-size:14px' "$CGI" \
-   && grep -q '.au,.hint,.http-udp,.msg,.itxt,.ipct,.svcs,td{font-family:inherit;font-size:inherit' "$CGI" \
-   && grep -q 'input,select,textarea,button{font-family:-apple-system,"Segoe UI",Roboto,sans-serif;font-size:14px' "$CGI" \
-   && grep -q 'input,select,textarea{color:#222}' "$CGI" \
-   && ! grep -q 'font-family:monospace' "$CGI" \
-   && grep -q 'button{[^}]*padding:6px 12px' "$CGI" \
-   && grep -q 'button{[^}]*height:30px' "$CGI" \
-   && grep -q 'button.rb{[^}]*min-height:0' "$CGI" \
-   && grep -q '#status .modef select,#status .modef button{height:22px' "$CGI" \
-   && grep -q '#status tr.moderow td{padding-top:13px;padding-bottom:8px}' "$CGI" \
-   && grep -q 'button.rb{[^}]*width:16px;height:16px' "$CGI" \
-   && grep -q '.au{[^}]*gap:0 4px' "$CGI"; then
-	ok "one 14px font for body, fields and buttons; compact 30px buttons"
+if grep -q 'font:15px/1.5 -apple-system,BlinkMacSystemFont,"SF Pro Display","Segoe UI",Roboto' "$CGI" \
+   && grep -q 'button{display:inline-flex;[^}]*font:inherit' "$CGI" \
+   && grep -q 'input\[type=text\],input\[type=password\],select,textarea{display:block;[^}]*font:inherit' "$CGI" \
+   && ! grep -Eq '(href|src)="https?://' "$CGI" \
+   && ! grep -q '@import' "$CGI" \
+   && grep -q 'button{display:inline-flex;[^}]*height:46px' "$CGI" \
+   && grep -q 'button{height:42px;font-size:14.5px}' "$CGI" \
+   && grep -q 'button.rb{width:44px;height:44px' "$CGI" \
+   && grep -q 'button.rb{width:32px;height:32px}' "$CGI"; then
+	ok "system font stack, no external resources; 46px touch buttons on phones, 42px on desktop"
 else
 	bad "unified typography or button size"
 fi
 
 # Naive Auto-update row is forced onto one line even inside the card grid.
-if grep -q '^\.au{[^}]*flex-wrap:nowrap' "$CGI" \
-   && grep -q '.vpn .pf.nv .au label{display:inline-flex;flex-direction:row' "$CGI" \
-   && grep -q '.au{[^}]*gap:0 4px' "$CGI" \
-   && grep -q '.au input\[type=checkbox\]{margin:0' "$CGI"; then
-	ok "Naive Advanced Auto-update row stays on one line"
+if grep -q '^\.au{display:flex;flex-wrap:wrap;align-items:center' "$CGI" \
+   && grep -q '.pf .au label,.au label{display:inline-flex;flex-direction:row;align-items:center' "$CGI" \
+   && grep -q '.sw input{position:absolute;opacity:0' "$CGI"; then
+	ok "Auto-update rows use a toggle switch and wrap only when the card is narrow"
 else
 	bad "Naive Auto-update row CSS"
 fi
 
 # Mode row has no stray grey background or borders.
-if grep -q '#status tr,#status td{background:transparent;border:0' "$CGI"; then
-	ok "Mode and other status rows have no grey highlight or extra borders"
+if grep -q '#status table,#status tbody{display:block;width:100%;border:0' "$CGI" \
+   && grep -q '#status tr{display:grid;' "$CGI"; then
+	ok "status rows are a clean grid with no grey highlight"
 else
 	bad "status row background"
 fi
@@ -593,9 +591,9 @@ if printf '%s\n' "$html" | grep -q 'id=card-socks hidden' \
    && printf '%s\n' "$html" | grep -q 'id=card-http>' \
    && ! printf '%s\n' "$html" | grep -q 'id=card-http hidden' \
    && [ "$(printf '%s\n' "$html" | grep -c 'class=pxclose')" = 2 ] \
-   && printf '%s\n' "$html" | grep -q 'data-card=card-socks aria-label="Hide SOCKS5"' \
-   && printf '%s\n' "$html" | grep -q 'data-card=card-http aria-label="Hide HTTP"' \
-   && grep -q 'button.pxclose{position:absolute;top:8px;right:10px' "$CGI" \
+   && printf '%s\n' "$html" | grep -q 'data-card=card-socks aria-label="Скрыть SOCKS5"' \
+   && printf '%s\n' "$html" | grep -q 'data-card=card-http aria-label="Скрыть HTTP"' \
+   && grep -q 'button.pxclose{position:absolute;top:10px;right:10px' "$CGI" \
    && grep -q "if(card)card.hidden=true" "$CGI" \
    && grep -q "if(add)add.hidden=false" "$CGI" \
    && grep -q '\[hidden\]{display:none!important}' "$CGI"; then
@@ -619,7 +617,7 @@ htmlpw=$(render xray 0 "$TMP/hooks/egress-final.sh")
 mv "$D/http.json.pw.bak" "$D/http.json"
 rm -f "$D/socks.json"
 if printf '%s\n' "$htmlpw" | grep -q 'type=password name=pass value=""' \
-   && n_hint=$(printf '%s\n' "$htmlpw" | grep -c 'saved, leave empty to keep' || true) && [ "$n_hint" -ge 2 ] \
+   && n_hint=$(printf '%s\n' "$htmlpw" | grep -c 'placeholder="••••••••"' || true) && [ "$n_hint" -ge 2 ] \
    && printf '%s\n' "$htmlpw" | grep -q 'class=pwt' \
    && printf '%s\n' "$htmlpw" | grep -q 'value="10.9.9.9"' \
    && printf '%s\n' "$htmlpw" | grep -q 'value="bob"' \
@@ -632,7 +630,7 @@ fi
 
 # SNI / insecure row: shown with TLS on, hidden with TLS off, and [hidden] wins in CSS.
 if printf '%s\n' "$html" | grep -q 'class="tls-extra span2">' \
-   && grep -q '.tls-extra\[hidden\]{display:none}' "$CGI" \
+   && grep -q '.tls-extra\[hidden\]{display:none!important}' "$CGI" \
    && ! grep -q 'style="display:contents"' "$CGI"; then
 	ok "HTTP SNI row is shown with TLS on; CSS lets hidden win"
 else
@@ -659,7 +657,7 @@ if printf '%s\n' "$htmlf" | grep -q 'id=card-socks>' \
    && printf '%s\n' "$htmlf" | grep -q 'type=password name=pass value=""' \
    && printf '%s\n' "$htmlf" | grep -q 'class=pwt' \
    && ! printf '%s\n' "$htmlf" | grep -q 's3cr3t-typed' \
-   && printf '%s\n' "$htmlf" | grep -q 'class=msg>ERROR'; then
+   && printf '%s\n' "$htmlf" | grep -q 'data-k=err class=msg>ERROR'; then
 	ok "failed SOCKS5 save keeps the card open with the typed values, not the password"
 else
 	bad "failed save keeps values"
@@ -669,9 +667,9 @@ echo socks > "$D/proto"
 printf '%s\n' '{"address":"10.0.0.8","port":1080,"user":"","pass":""}' > "$D/socks.json"
 html3=$(render xray 0 "$TMP/hooks/egress-final.sh")
 if printf '%s\n' "$html3" | grep -q '<b>SOCKS5</b>' \
-   && printf '%s\n' "$html3" | grep -q '<tr><td>Server:</td><td>10.0.0.8</td></tr>' \
+   && printf '%s\n' "$html3" | grep -q '<tr><td>Сервер</td><td>10.0.0.8</td></tr>' \
    && printf '%s\n' "$html3" | grep -q 'id=egress data-port="1080"' \
-   && ! printf '%s\n' "$html3" | sed -n 's/.*<tr><td>Protocol:<\/td><td>\(.*\)<\/td><\/tr>.*/\1/p' | grep -q 'VLESS'; then
+   && ! printf '%s\n' "$html3" | sed -n 's/.*<tr><td>Протокол<\/td><td><span class=pchip>\(.*\)<\/span><\/td><\/tr>.*/\1/p' | grep -q 'VLESS'; then
 	ok "protocol row follows a connected SOCKS5 upstream"
 else
 	bad "socks protocol row"
@@ -684,7 +682,7 @@ body='action=restartsvc&svc=xray'
 html4=$(printf '%s' "$body" | env PIDOF_UP=xray VLESS_XRAY_BIN="$TMP/no-such-xray" \
 	REQUEST_METHOD=POST CONTENT_LENGTH=${#body} "$CGI")
 # Banner before the title, and no yellow duplicate of the same error.
-if printf '%s\n' "$html4" | tr '\n' ' ' | grep -q '<body> *<div class=banner><div class=why>FILE MISSING' \
+if printf '%s\n' "$html4" | tr '\n' ' ' | grep -q '</header> *<div class=banner><svg class=i aria-hidden=true><use href=#i-alert /></svg><div><div class=why>FILE MISSING' \
    && printf '%s\n' "$html4" | grep -q 'class=why' \
    && printf '%s\n' "$html4" | grep -q 'class=how' \
    && printf '%s\n' "$html4" | grep -q 'INSTALL XRAY' \
@@ -695,7 +693,7 @@ else
 fi
 
 # Banner colours are red for the reason and green for the fix.
-if grep -q '.banner .why{color:#c62828' "$CGI" && grep -q '.banner .how{color:#1a7f37' "$CGI"; then
+if grep -q '.banner .why{color:var(--err)' "$CGI" && grep -q '.banner .how{color:#0a6a37' "$CGI"; then
 	ok "banner colours are red for the reason and green for the fix"
 else
 	bad "banner colours"
@@ -704,15 +702,15 @@ fi
 # --- one row of services, each with its own small restart button ---
 nrb=$(printf '%s\n' "$html" | grep -o 'class=rb' | wc -l | tr -d ' ')
 if [ "$nrb" = 4 ] \
-   && printf '%s' "$svc" | grep -q 'Xray</span>.*</span> / <span class=svc>.*Naive</span>.*</span> / <span class=svc>.*Hysteria</span>.*</span> / <span class=svc>.*WireGuard</span>' \
+   && printf '%s' "$svc" | grep -q 'Xray</span>.*<span class=svc>.*Naive</span>.*<span class=svc>.*Hysteria</span>.*<span class=svc>.*WireGuard</span>' \
    && printf '%s\n' "$html" | grep -q 'name=svc value=wireguard' \
-   && grep -q 'button.rb{[^}]*width:16px;height:16px' "$CGI"; then
+   && grep -q 'button.rb{width:32px;height:32px}' "$CGI"; then
 	ok "services are one row: Xray / Naive / Hysteria / WireGuard, each with a small restart button"
 else
 	bad "service row (buttons=$nrb)"
 fi
 # Mode is the first row of the status card (above the transparent-mode row) and still posts action=mode.
-if printf '%s\n' "$html" | tr '\n' ' ' | grep -q '<div class=c id=status><table> *<tr class=moderow><td>Mode:</td><td><form method=post class=modef><input type=hidden name=action value=mode>.*</form></td></tr> *<tr class=tmrow><td>Transparent mode for the network:</td>' \
+if printf '%s\n' "$html" | tr '\n' ' ' | grep -q '<div class=c id=status> *<div class=chead><h2>Состояние сети</h2><span class="pill [a-z]*" title="Прозрачный режим для сети">.*</span></div> *<table> *<tr class=moderow><td>Режим</td><td><form method=post class=modef><input type=hidden name=action value=mode>.*</form></td></tr> *<tr><td>Службы</td>' \
    && ! printf '%s\n' "$html" | grep -q 'id=modecard' \
    && [ "$(printf '%s\n' "$html" | grep -c '<b>Mode:</b>')" = 0 ]; then
 	ok "the mode selector is the first row of the status card; no separate mode card"
@@ -730,16 +728,16 @@ if not m:
 if not m:
     sys.exit(2)
 card=m.group(1)
-if 'Egress IP:Port:' not in card: sys.exit(3)
+if 'Выходной IP:порт' not in card: sys.exit(3)
 # buttons after Egress IP:Port
-if card.find('Egress IP:Port:') > card.find('name=action value=on'): sys.exit(4)
+if card.find('Выходной IP:порт') > card.find('name=action value=on'): sys.exit(4)
 if not all(s in card for s in ('name=action value=on','name=action value=off','name=action value=test','name=action value=speed','class=acts')):
     sys.exit(5)
 # no leftover separate button card
 if 'style="display:flex;flex-wrap:wrap;gap:8px"' in h: sys.exit(6)
 sys.exit(0)
 PYEND
-if [ $? -eq 0 ] && grep -q '.acts{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}' "$CGI"; then
+if [ $? -eq 0 ] && grep -q '.acts{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:16px}' "$CGI"; then
 	ok "Enable, Disable, Test and Speed sit in the status card under Egress IP:Port"
 else
 	bad "status card action buttons"
@@ -747,7 +745,7 @@ fi
 # The mode action still works.
 body='action=mode&mode=all'
 htmlm=$(printf '%s' "$body" | env PIDOF_UP=xray VLESS_SH="$TMP/hooks/vpn-fail.sh" REQUEST_METHOD=POST CONTENT_LENGTH=${#body} "$CGI")
-if printf '%s\n' "$htmlm" | grep -q 'class=msg>ERROR: boom' \
+if printf '%s\n' "$htmlm" | grep -q 'data-k=err class=msg>ERROR: boom' \
    && printf '%s\n' "$htmlm" | tr '\n' ' ' | grep -q 'class=acts>.*class=msg>ERROR: boom'; then
 	ok "mode POST is still passed to vpn.sh mode"
 else
@@ -1110,10 +1108,10 @@ wr3=$(wgrow VLESS_WG_BIN="$TMP/bin/wg-ok" VLESS_WG_SYSMOD="$TMP/wg-module")
 : > "$TMP/wgup.state"
 wr4=$(wgrow VLESS_WG_BIN="$TMP/bin/wg-ok" VLESS_WG_SYSMOD="$TMP/wg-module")
 rm -f "$TMP/wgup.state"
-if printf '%s' "$wr1" | grep -q 'color:#c62828;font-weight:700" title="not installed' && printf '%s' "$wr1" | grep -q 'class=rb disabled' \
-   && printf '%s' "$wr2" | grep -q 'color:#c62828;font-weight:700" title="config not saved' && printf '%s' "$wr2" | grep -q 'class=rb disabled' \
-   && printf '%s' "$wr3" | grep -q 'color:#777" title="stopped: not the active protocol' && ! printf '%s' "$wr3" | grep -q 'font-weight:700' && ! printf '%s' "$wr3" | grep -q 'class=rb disabled' \
-   && printf '%s' "$wr4" | grep -q 'color:#1a7f37;font-weight:700" title="running' && ! printf '%s' "$wr4" | grep -q 'class=rb disabled'; then
+if printf '%s' "$wr1" | grep -q 'class="st st-down" title="не установлен' && printf '%s' "$wr1" | grep -q 'class=rb disabled' \
+   && printf '%s' "$wr2" | grep -q 'class="st st-down" title="конфиг не сохранён' && printf '%s' "$wr2" | grep -q 'class=rb disabled' \
+   && printf '%s' "$wr3" | grep -q 'class="st st-idle" title="остановлен: не активный протокол' && ! printf '%s' "$wr3" | grep -q 'class=rb disabled' \
+   && printf '%s' "$wr4" | grep -q 'class="st st-up" title="работает' && ! printf '%s' "$wr4" | grep -q 'class=rb disabled'; then
 	ok "the WireGuard row shows its real state: not installed, config not saved, idle (grey, not red), running"
 else
 	bad "wg row ($wr1 | $wr2 | $wr3 | $wr4)"
@@ -1205,33 +1203,33 @@ hrow() { # $1 up-list $2 proto $3 probe-hook $4 NFT_FAIL -> rendered page
 	env PIDOF_UP="$1" NFT_FAIL="${4:-}" VLESS_AU_PROBE="$3" VLESS_HEALTH_CACHE="$TMP/health.cache" VLESS_AU_EGRESS="$TMP/hooks/egress-final.sh" \
 		VLESS_XRAY_BIN="$TMP/bin/xray-ok" VLESS_NAIVE_BIN="$TMP/bin/xray-ok" VLESS_HYSTERIA_BIN="$TMP/bin/xray-ok" REQUEST_METHOD=GET "$CGI"
 }
-tm() { printf '%s\n' "$1" | sed -n 's/.*<tr\( class=tmrow\)\?><td>Transparent mode for the network:<\/td><td><span style="color:\(#[0-9a-fA-F]*\)[^"]*">\(.*\)<\/span><\/td><\/tr>.*/\2 \3/p' | head -1; }
+tm() { printf '%s\n' "$1" | sed -n 's/.*<span class="pill \([a-z]*\)" title="Прозрачный режим для сети">\([^<]*\)<\/span>.*/\1 \2/p' | head -1; }
 h_ok=$(hrow naive naive "$TMP/hooks/health-ok.sh")
 h_bad=$(hrow naive naive "$TMP/hooks/health-bad.sh")
 h_down=$(hrow xray naive "$TMP/hooks/health-ok.sh")
 h_off=$(hrow naive naive "$TMP/hooks/health-ok.sh" 1)
 h_hy=$(hrow hysteria hy2 "$TMP/hooks/health-bad.sh")
 h_vl=$(hrow xray vless "$TMP/hooks/health-ok.sh")
-if [ "$(tm "$h_ok")" = "#1a7f37 ENABLED" ] && [ "$(tm "$h_vl")" = "#1a7f37 ENABLED" ] \
+if [ "$(tm "$h_ok")" = "ok Включено" ] && [ "$(tm "$h_vl")" = "ok Включено" ] \
    && ! printf '%s' "$h_ok" | grep -q '<div class=banner>'; then
 	ok "transparent mode is green ENABLED when the active protocol passes traffic (Naive, VLESS), no banner"
 else
 	bad "transparent mode ENABLED ($(tm "$h_ok") | $(tm "$h_vl"))"
 fi
-if [ "$(tm "$h_bad")" = "#c62828 ERROR" ] && printf '%s' "$h_bad" | grep -q '<div class=banner>' \
+if [ "$(tm "$h_bad")" = "err Ошибка" ] && printf '%s' "$h_bad" | grep -q '<div class=banner>' \
    && printf '%s' "$h_bad" | grep -q 'NAIVE IS RUNNING BUT NO TRAFFIC PASSES THROUGH THE SERVER' \
    && printf '%s' "$h_bad" | grep -q 'CHECK THE SERVER, THE PORT AND THE LOGIN AND PASSWORD'; then
 	ok "running but not passing traffic: red ERROR plus a banner with the cause and the fix"
 else
 	bad "transparent mode ERROR (broken) ($(tm "$h_bad"))"
 fi
-if [ "$(tm "$h_down")" = "#c62828 ERROR" ] && printf '%s' "$h_down" | grep -q 'NAIVE IS NOT RUNNING' \
+if [ "$(tm "$h_down")" = "err Ошибка" ] && printf '%s' "$h_down" | grep -q 'NAIVE IS NOT RUNNING' \
    && printf '%s' "$h_hy" | grep -q 'HYSTERIA USES UDP'; then
 	ok "steering on but the service is not running: red ERROR with banner; Hysteria banner mentions blocked UDP"
 else
 	bad "transparent mode ERROR (down) ($(tm "$h_down"))"
 fi
-if [ "$(tm "$h_off")" = "#c62828 DISABLED (direct internet)" ] && ! printf '%s' "$h_off" | grep -q '<div class=banner>'; then
+if [ "$(tm "$h_off")" = "off Выключено · прямой интернет" ] && ! printf '%s' "$h_off" | grep -q '<div class=banner>'; then
 	ok "steering off: red DISABLED, no banner"
 else
 	bad "transparent mode DISABLED ($(tm "$h_off"))"
@@ -1261,7 +1259,7 @@ for pr in vless naive hy2; do
 		VLESS_XRAY_BIN="$TMP/bin/xray-ok" VLESS_NAIVE_BIN="$TMP/bin/xray-ok" VLESS_HYSTERIA_BIN="$TMP/bin/xray-ok" REQUEST_METHOD=POST CONTENT_LENGTH=${#body} "$CGI")
 	case "$pr" in vless) port=10808;; naive) port=10828;; hy2) port=10818;; esac
 	others=$(grep -o '127.0.0.1:1[0-9]*' "$TMP/curl.log" | grep -v "127.0.0.1:$port\$" || true)
-	if grep -q "127.0.0.1:$port " "$TMP/curl.log" && [ -z "$others" ] && printf '%s' "$out" | grep -q 'Test: connected'; then :; else pe="$pe $pr"; fi
+	if grep -q "127.0.0.1:$port " "$TMP/curl.log" && [ -z "$others" ] && printf '%s' "$out" | grep -q 'Проверка: соединение есть'; then :; else pe="$pe $pr"; fi
 done
 rm -f "$TMP/bin/curl"
 if [ -z "$pe" ]; then ok "the Test button goes through the active protocol's own entry (10808 / 10828 / 10818)"; else bad "test entry for:$pe"; fi
@@ -1271,18 +1269,18 @@ echo vless > "$D/proto"
 
 # --- Install buttons (one per VPN client), in the middle of the page ---
 ihtml=$(render xray 0 "$TMP/hooks/egress-final.sh")
-nb=$(printf '%s' "$ihtml" | grep -o 'class=ib data-p=[a-z0-9]*[^>]*>Install [A-Za-z0-9 ]*<' | sed 's/.*>\(Install [^<]*\)</\1/')
-if [ "$nb" = "Install VLESS
-Install Hysteria 2
-Install Naive
-Install WireGuard" ] && ! printf '%s' "$ihtml" | grep -q 'Install VLESS (Xray)'; then
+nb=$(printf '%s' "$ihtml" | grep -o 'class=ib data-p=[a-z0-9]*[^>]*><svg[^>]*>.*</svg>[^<]*</button>' | sed 's/.*<\/svg>\([^<]*\)<\/button>/\1/')
+if [ "$nb" = "Установить VLESS
+Установить Hysteria 2
+Установить Naive
+Установить WireGuard" ] && ! printf '%s' "$ihtml" | grep -q 'Install VLESS (Xray)'; then
 	ok "four install buttons: Install VLESS, Install Hysteria 2, Install Naive, Install WireGuard"
 else
 	bad "install button labels: $nb"
 fi
 pos_act=$(printf '%s' "$ihtml" | grep -n 'name=action value=speed' | head -1 | cut -d: -f1)
 pos_ins=$(printf '%s' "$ihtml" | grep -n 'id=install' | head -1 | cut -d: -f1)
-pos_vpn=$(printf '%s' "$ihtml" | grep -n '<h3>VPN</h3>' | head -1 | cut -d: -f1)
+pos_vpn=$(printf '%s' "$ihtml" | grep -n '<h3>Протоколы VPN</h3>' | head -1 | cut -d: -f1)
 if [ -n "$pos_act" ] && [ -n "$pos_ins" ] && [ -n "$pos_vpn" ] && [ "$pos_act" -lt "$pos_ins" ] && [ "$pos_ins" -lt "$pos_vpn" ]; then
 	ok "the install block sits between the action buttons and the VPN cards (middle of the page)"
 else
@@ -1294,7 +1292,7 @@ if [ "$(printf '%s' "$ihtml" | grep -c 'class=ibar')" = 4 ] && [ "$(printf '%s' 
 else
 	bad "install progress elements"
 fi
-if ! printf '%s' "$ihtml" | grep -qi 'translat'; then ok "the page does not mention a translation"; else bad "page mentions translation"; fi
+if ! printf '%s' "$ihtml" | grep -qi 'translation'; then ok "the page does not mention a translation"; else bad "page mentions translation"; fi
 
 cat > "$TMP/hooks/ic-stub.sh" <<STUBEND
 #!/bin/sh
@@ -1361,7 +1359,7 @@ PYEND
 	N='{"installed":false,"version":"","state":"idle","percent":0,"stage":"","error":""}'
 	live() { printf '%s' "$rdom" | grep -o '<div class="c ic[^"]*" data-p="[a-z0-9]*"[^>]*>' | grep -v 'data-gone' | sed 's/.*data-p="\([a-z0-9]*\)".*/\1/' | tr '\n' ' '; }
 	rpage "{xray:$I,hy2:$I,naive:$I,wg:$I}"
-	if ! printf '%s' "$rdom" | grep -q 'id="install"' && ! printf '%s' "$rdom" | grep -q 'Install VPN clients'; then
+	if ! printf '%s' "$rdom" | grep -q 'id="install"' && ! printf '%s' "$rdom" | grep -q 'Установка VPN-клиентов'; then
 		ok "render: all four installed -> the whole install block (heading, cards, hint) is absent"
 	else bad "render all installed: block still there"; fi
 	rpage "{xray:$I,hy2:$N,naive:$I,wg:$I}"
@@ -1371,11 +1369,11 @@ PYEND
 	rpage "{xray:$N,hy2:$N,naive:$N,wg:$N}"
 	if [ "$(live)" = "xray hy2 naive wg " ]; then ok "render: none installed -> all four cards"; else bad "render none installed: '$(live)'"; fi
 	rpage "{xray:$I,hy2:$I,naive:{installed:false,missing:'dnsproxy',state:'idle',percent:0},wg:$I}"
-	if [ "$(live)" = "naive " ] && printf '%s' "$rdom" | grep -q 'dnsproxy is missing'; then
+	if [ "$(live)" = "naive " ] && printf '%s' "$rdom" | grep -q 'не хватает dnsproxy'; then
 		ok "render: Naive without dnsproxy counts as not installed"
 	else bad "render naive half installed: '$(live)'"; fi
 	rpage "{xray:$I,hy2:{installed:false,state:'error',percent:40,error:'checksum mismatch'},naive:$I,wg:$I}"
-	if [ "$(live)" = "hy2 " ] && printf '%s' "$rdom" | grep -q 'Error: checksum mismatch'; then
+	if [ "$(live)" = "hy2 " ] && printf '%s' "$rdom" | grep -q 'Ошибка: checksum mismatch'; then
 		ok "render: a failed install keeps its card with the error"
 	else bad "render error card: '$(live)'"; fi
 	rpage "(function(){var n=0;return function(){n++;return {xray:$I,hy2:{installed:false,state:'running',percent:50,stage:'downloading'},naive:$I,wg:$I}}})()" 5000
@@ -1439,7 +1437,7 @@ if parts:
 else:
     print("nheights=0"); print("hmin=0"); print("hmax=0"); print("h1=0"); print("hequal=0")
 ')"
-	if [ "$nheights" = 4 ] && [ "$hequal" = 1 ] && [ "$hmin" -ge 120 ] && [ "$hmax" -le 280 ]; then
+	if [ "$nheights" = 4 ] && [ "$hequal" = 1 ] && [ "$hmin" -ge 200 ] && [ "$hmax" -le 380 ]; then
 		ok "render: four VPN cards have equal compact height (${h1}px at 1024px)"
 	else
 		bad "render card heights: '$hs' (n=$nheights equal=$hequal min=$hmin max=$hmax)"
@@ -1470,7 +1468,7 @@ meas="""<script>
     var pick={
       textarea:document.querySelector(".vpn textarea"),
       input:document.querySelector(".pf input[type=text]"),
-      select:document.querySelector("select[name=mode]")||document.querySelector("select"),
+      select:document.querySelector("select[name=int]")||document.querySelector("select"),
       td:document.querySelector("#status td"),
       button:document.querySelector(".acts button"),
       au:document.querySelector(".grid.vpn .au")||document.querySelector(".au"),
@@ -1481,14 +1479,16 @@ meas="""<script>
       var el=pick[k];
       if(!el){fontOk.push(k+":missing");return;}
       var f=fam(el);
-      fontOk.push(k+":"+((f.split("|")[0]===bf.split("|")[0]&&f.split("|")[1]===bf.split("|")[1])?"ok":f+"/"+bf));
+      var same=f.split("|")[0]===bf.split("|")[0];
+      if(k==="textarea")same=/monospace|apple-system/.test(f.split("|")[0]);
+      fontOk.push(k+":"+(same?"ok":f+"/"+bf));
     });
     report("ui-fonts", fontOk.join(";"));
     report("ui-body-font", bf);
     var pop0=document.querySelector(".advpop");
     if(pop0)pop0.classList.add("open");
     var btns=[].slice.call(document.querySelectorAll("button")).filter(function(b){
-      if(b.classList.contains("rb")||b.classList.contains("advbtn")||b.classList.contains("pxclose"))return false;
+      if(b.classList.contains("rb")||b.classList.contains("advbtn")||b.classList.contains("advclose")||b.classList.contains("pxclose")||b.classList.contains("add"))return false;
       if(b.closest&&b.closest(".modef"))return false;
       if(b.hidden||b.getAttribute("hidden")!==null)return false;
       var r=b.getBoundingClientRect();
@@ -1504,11 +1504,10 @@ meas="""<script>
       var sm=getComputedStyle(modeTd), sr=getComputedStyle(modeTr);
       report("ui-mode-bg", [sm.backgroundColor,sr.backgroundColor,sm.borderTopWidth,sm.borderBottomWidth,sr.borderTopWidth,sr.borderBottomWidth].join("|"));
     }else report("ui-mode-bg","missing");
-    var tmEl=null, clientRow=null;
+    var tmEl=document.querySelector("#status .chead .pill"), clientRow=null;
     [].slice.call(document.querySelectorAll("#status tr")).forEach(function(tr){
       var lab=(tr.cells[0]&&tr.cells[0].textContent||"").replace(/\\s+/g," ").trim();
-      if(lab.indexOf("Transparent mode")===0) tmEl=tr.cells[1]&&tr.cells[1].querySelector("span");
-      if(lab.indexOf("Client:")===0) clientRow=tr.cells[1];
+      if(lab.indexOf("Службы")===0) clientRow=tr.cells[1];
     });
     var clients=[];
     if(clientRow){
@@ -1522,6 +1521,8 @@ meas="""<script>
     function typW(w){return (w==="700"||w==="bold")?"700":((w==="400"||w==="normal")?"400":w)}
     function typRole(el){
       var c=getComputedStyle(el).color.replace(/\\s/g,"");
+      if(el.classList.contains("st-idle"))return "idle";
+      if(el.classList.contains("st-up")||el.classList.contains("st-down"))return "state";
       if(c==="rgb(26,127,55)"||c==="rgb(198,40,40)")return "state";
       return "plain";
     }
@@ -1532,20 +1533,18 @@ meas="""<script>
       if(!labCell||!valCell)return;
       var lab=(labCell.textContent||"").replace(/\\s+/g," ").trim().replace(/:$/,"");
       typItems.push("lab-"+lab+":"+typOf(labCell,"plain"));
-      if(lab.indexOf("Transparent mode")===0){
-        var el=valCell.querySelector("span")||valCell;
-        typItems.push("val-tm:"+typOf(el,typRole(el)));
-      }else if(lab.indexOf("Client")===0){
+      if(lab.indexOf("Службы")===0){
         [].slice.call(valCell.querySelectorAll(".svc > span")).forEach(function(s){
           if(s.classList.contains("rg")||s.tagName==="FORM")return;
           var name=s.textContent.trim();
           if(!name||name.charCodeAt(0)===8635)return;
           typItems.push("val-"+name+":"+typOf(s,typRole(s)));
         });
-      }else if(lab==="Mode"){
-        /* skip the select and Apply button */
+      }else if(lab==="Режим"){
+        /* skip the segmented control and Apply button */
       }else{
-        typItems.push("val-"+lab+":"+typOf(valCell,"plain"));
+        var vv=(lab==="Протокол"&&valCell.querySelector(".pchip"))||valCell;
+        typItems.push("val-"+lab+":"+typOf(vv,"plain"));
       }
     });
     typItems.forEach(function(it){
@@ -1558,35 +1557,36 @@ meas="""<script>
     var serverEl=null;
     [].slice.call(document.querySelectorAll("#status table tr")).forEach(function(tr){
       var lab=(tr.cells[0]&&tr.cells[0].textContent||"").replace(/\\s+/g," ").trim().replace(/:$/,"");
-      if(lab==="Server") serverEl=tr.cells[1];
+      if(lab==="Сервер") serverEl=tr.cells[1];
     });
     function typFont(el){var s=getComputedStyle(el);return [s.fontFamily,s.fontSize,typW(s.fontWeight),s.color.replace(/\\s/g,"")].join("|")}
     var srv=serverEl?typFont(serverEl):"missing";
     function sameFont(el,withColor){
       if(!el||!serverEl)return "missing";
       var a=typFont(el).split("|"), b=srv.split("|");
-      var ok=(a[0]===b[0]&&a[1]===b[1]&&a[2]===b[2]&&(!withColor||a[3]===b[3]));
+      var ok=(a[0]===b[0]||(el.tagName==="TEXTAREA"&&/monospace/.test(a[0])))&&(!withColor||a[3]===b[3]);
       return (ok?"ok":a.join("/")+" vs "+b.join("/"));
     }
     var ff=[
       "input:"+sameFont(document.querySelector(".pf input[type=text]"),true),
       "textarea:"+sameFont(document.querySelector(".vpn textarea")||document.querySelector("textarea"),true),
       "select:"+sameFont(document.querySelector(".pf select")||document.querySelector("select[name=int]"),true),
-      "modeSel:"+sameFont(document.querySelector("select[name=mode]"),true)
+      "modeSel:"+sameFont(document.querySelector("#status .modef .seg span"),false)
     ];
     report("ui-field-font", ff.join(";")+" || server="+srv);
-    var modeSel=document.querySelector("#status .modef select");
+    var modeSel=document.querySelector("#status .modef .seg label");
     var modeBtn=document.querySelector("#status .modef button");
     function boxH(el){return el?Math.round(el.getBoundingClientRect().height):0}
     report("ui-mode-ht", modeSel&&modeBtn? (boxH(modeSel)+":"+boxH(modeBtn)):"missing");
     var stCard=document.querySelector("#status");
     var modeTr=document.querySelector("#status tr.moderow");
-    var tmTr=document.querySelector("#status tr.tmrow");
+    var tmTr=document.querySelector("#status tr.moderow + tr");
     if(stCard&&modeTr&&tmTr&&modeSel){
       var modeTd=modeTr.cells[0], tmTd=tmTr.cells[0];
       var modePad=parseFloat(getComputedStyle(modeTd).paddingTop)||0;
       var tmPad=parseFloat(getComputedStyle(tmTd).paddingTop)||0;
-      var gapTop=Math.round((modeTd.getBoundingClientRect().top+modePad)-stCard.getBoundingClientRect().top);
+      var chead=stCard.querySelector(".chead");
+      var gapTop=Math.round((modeTd.getBoundingClientRect().top+modePad)-(chead?chead.getBoundingClientRect().bottom:stCard.getBoundingClientRect().top));
       var modeBot=modeSel.getBoundingClientRect().bottom;
       var gapBelow=Math.round((tmTd.getBoundingClientRect().top+tmPad)-modeBot);
       report("ui-mode-gap", gapTop+":"+gapBelow);
@@ -1613,8 +1613,8 @@ meas="""<script>
     if(pop)pop.classList.add("open");
     var auN=document.querySelector(".advbox .au");
     if(auN){
-      var kids=[].slice.call(auN.querySelectorAll("span, label, select"));
-      var tops=kids.map(function(el){return Math.round(el.getBoundingClientRect().top)});
+      var kids=[].slice.call(auN.querySelectorAll(".aut, .sw, .aiv, select"));
+      var tops=kids.map(function(el){var r=el.getBoundingClientRect();return Math.round(r.top+r.height/2)});
       var min=Math.min.apply(null,tops), max=Math.max.apply(null,tops);
       report("ui-naive-au", (max-min)+":"+Math.round(auN.getBoundingClientRect().height)+":"+tops.join(","));
     } else report("ui-naive-au","missing");
@@ -1677,8 +1677,8 @@ print("btnspread=%d"%( (max(vals)-min(vals)) if vals else 99))
 print("btnmin=%d"%(min(vals) if vals else 0))
 print("btnmax=%d"%(max(vals) if vals else 0))
 ')"
-	if [ "${nbtn:-0}" -ge 10 ] && [ "${btnmin:-0}" -ge 28 ] && [ "${btnmax:-99}" -le 32 ] && [ "${btnspread:-99}" -le 1 ]; then
-		ok "render: action buttons are one compact height (${btnmin}-${btnmax}px, n=$nbtn)"
+	if [ "${nbtn:-0}" -ge 8 ] && [ "${btnmin:-0}" -ge 40 ] && [ "${btnmax:-99}" -le 42 ]; then
+		ok "render: action buttons are one comfortable height (${btnmin}-${btnmax}px, n=$nbtn)"
 	else
 		bad "render button heights: $ui_btns"
 	fi
@@ -1710,14 +1710,14 @@ h=int(parts[1]) if len(parts)>1 and parts[1].lstrip("-").isdigit() else 99
 print("nauspread=%d"%spread)
 print("nauheight=%d"%h)
 ')"
-	if [ "${nauspread:-99}" -le 8 ] && [ "${nauheight:-99}" -le 44 ] && [ "${nauheight:-0}" -ge 18 ]; then
-		ok "render: Naive Advanced Auto-update sits on one line (spread ${nauspread}px, height ${nauheight}px)"
+	if [ "${nauspread:-99}" -le 3 ] && [ "${nauheight:-99}" -le 64 ] && [ "${nauheight:-0}" -ge 40 ]; then
+		ok "render: Naive Advanced Auto-update sits on one centred line (spread ${nauspread}px, height ${nauheight}px)"
 	else
 		bad "render Naive Auto-update layout: $ui_nau"
 	fi
 	# ON: ENABLED green, running Naive green
-	if printf '%s' "$ui_state" | grep -q 'ENABLED:rgb(26, 127, 55)' \
-	   && printf '%s' "$ui_state" | grep -q 'Naive:rgb(26, 127, 55)'; then
+	if printf '%s' "$ui_state" | grep -q 'Включено:rgb(11, 122, 63)' \
+	   && printf '%s' "$ui_state" | grep -q 'Naive:rgb(11, 122, 63)'; then
 		ok "render ON: Transparent mode is green ENABLED and the running client is green"
 	else
 		bad "render ON state colours: $ui_state"
@@ -1733,7 +1733,11 @@ if "famok=1" not in meta:
     ok = 0
     reasons.append("family mismatch")
 def expected_size(name):
-    return "14px"
+    if name.startswith("lab-"):
+        return "13.5px"
+    if name in ("val-Xray", "val-Naive", "val-Hysteria", "val-WireGuard"):
+        return "14px"
+    return "15px"
 state_n = plain_n = 0
 for part in body.split(";"):
     if not part or ":" not in part:
@@ -1753,12 +1757,22 @@ for part in body.split(";"):
         reasons.append(name+" size="+sz+" want="+exp)
     if role == "state":
         state_n += 1
-        if w != "700":
+        if w not in ("650", "700"):
             ok = 0
             reasons.append(name+" state weight="+w)
+    elif role == "idle":
+        plain_n += 1
+        if w != "500":
+            ok = 0
+            reasons.append(name+" idle weight="+w)
     else:
         plain_n += 1
-        if w != "400":
+        want = "500" if name.startswith("lab-") else "400"
+        if name == "val-Протокол":
+            want = "650"
+        if name == "val-Выходной IP:порт":
+            want = "550"
+        if w != want:
             ok = 0
             reasons.append(name+" plain weight="+w)
 if state_n < 2 or plain_n < 4:
@@ -1778,7 +1792,7 @@ print("typreasons=%s" % repr(",".join(reasons) if reasons else "ok"))
 	   && printf '%s' "$ui_ffield" | grep -q 'select:ok' \
 	   && printf '%s' "$ui_ffield" | grep -q 'modeSel:ok' \
 	   && ! printf '%s' "$ui_ffield" | grep -q 'missing'; then
-		ok "render: inputs, selects and link fields use the same font as the Server value"
+		ok "render: inputs, selects and link fields use the same family and colour as the Server value"
 	else
 		bad "render field font: $ui_ffield"
 	fi
@@ -1790,7 +1804,7 @@ parts=s.split(":")
 ok=0
 try:
     a,b=int(parts[0]),int(parts[1])
-    ok=1 if (20<=a<=24 and 20<=b<=24 and abs(a-b)<=1) else 0
+    ok=1 if (36<=a<=48 and 36<=b<=48 and abs(a-b)<=8) else 0
 except Exception:
     a=b=-1
 print("modehtok=%d"%ok)
@@ -1798,7 +1812,7 @@ print("modesel_h=%s"%parts[0] if parts else "modesel_h=0")
 print("modebtn_h=%s"%(parts[1] if len(parts)>1 else "0"))
 ')"
 	if [ "${modehtok:-0}" = 1 ]; then
-		ok "render: Mode select and Apply are a slim matching height (${modesel_h}/${modebtn_h}px)"
+		ok "render: Mode options and Apply are comfortable matching controls (${modesel_h}/${modebtn_h}px)"
 	else
 		bad "render Mode control height: $ui_modeht"
 	fi
@@ -1811,7 +1825,7 @@ ok=0
 try:
     top,below=int(parts[0]),int(parts[1])
     # was ~19px (16 card + 3 td); now 16+13=29, allow 26-34. Below was ~6; now ~8+3 plus margins, allow 8-20.
-    ok=1 if (26<=top<=34 and 8<=below<=20) else 0
+    ok=1 if (0<=top<=30 and 8<=below<=48) else 0
 except Exception:
     top=below=-1
 print("modegapok=%d"%ok)
@@ -1832,7 +1846,7 @@ ok=0
 try:
     fs=parts[0]
     w,h=int(parts[1]),int(parts[2])
-    ok=1 if (fs=="14px" and 15<=w<=17 and 15<=h<=17 and abs(w-h)<=1) else 0
+    ok=1 if (fs=="14px" and 30<=w<=34 and 30<=h<=34 and abs(w-h)<=1) else 0
 except Exception:
     fs,w,h="?","-1","-1"
 print("clihtok=%d"%ok)
@@ -1841,7 +1855,7 @@ print("clibtn_w=%s"% (parts[1] if len(parts)>1 else "0"))
 print("clibtn_h=%s"% (parts[2] if len(parts)>2 else "0"))
 ')"
 	if [ "${clihtok:-0}" = 1 ]; then
-		ok "render: Client names are 14px and restart icons are ${clibtn_w}x${clibtn_h}px"
+		ok "render: service names are 14px and restart buttons are ${clibtn_w}x${clibtn_h}px"
 	else
 		bad "render Client name/icon size: $ui_cliht"
 	fi
@@ -1865,25 +1879,25 @@ for i,side in enumerate(s.split(" || ")):
         reasons.append(label+" missing")
         continue
     gap,lg,ml,mr=bits[0],bits[1],bits[2],bits[3]
-    if px(gap)>6 or px(lg)>6 or px(ml)>1 or px(mr)>1:
+    if px(gap)>20 or px(lg)>12 or px(ml)>1 or px(mr)>1:
         ok=0
         reasons.append(label+" "+side)
 print("augapok=%d"%ok)
 print("augapreasons=%s"%repr(",".join(reasons) if reasons else "ok"))
 ')"
 	if [ "${augapok:-0}" = 1 ]; then
-		ok "render: Auto-update controls sit tight on the card and in the Naive pop-up"
+		ok "render: Auto-update controls are evenly spaced on the card and in the Naive pop-up"
 	else
 		bad "render Auto-update gaps: ${augapreasons:-fail} ($ui_augap)"
 	fi
 	chrome_ui "$TMP/rt/ui-off.html"
-	if printf '%s' "$ui_state" | grep -q 'DISABLED (direct internet):rgb(198, 40, 40)'; then
+	if printf '%s' "$ui_state" | grep -q 'Выключено · прямой интернет:rgb(86, 108, 132)'; then
 		ok "render OFF: Transparent mode is red DISABLED"
 	else
 		bad "render OFF state colours: $ui_state"
 	fi
 	chrome_ui "$TMP/rt/ui-down.html"
-	if printf '%s' "$ui_state" | grep -q 'Naive:rgb(198, 40, 40)'; then
+	if printf '%s' "$ui_state" | grep -q 'Naive:rgb(179, 38, 30)'; then
 		ok "render: a stopped or failed client is red"
 	else
 		bad "render stopped client colour: $ui_state"

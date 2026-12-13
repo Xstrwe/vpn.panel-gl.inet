@@ -76,14 +76,14 @@ echo naive > "$D/proto"
 page=$(env REQUEST_METHOD=GET "$CGI" 2>/dev/null)
 if printf '%s' "$page" | grep -q 'name=host value="nv.example"' && printf '%s' "$page" | grep -q 'name=port value="8445"' \
    && printf '%s' "$page" | grep -q 'name=user value="user"' && printf '%s' "$page" | grep -q 'type=password name=pass value=""' \
-   && printf '%s' "$page" | grep -q 'saved, leave empty to keep' && ! printf '%s' "$page" | grep -q "$PW" \
+   && printf '%s' "$page" | grep -q 'placeholder="••••••••"' && ! printf '%s' "$page" | grep -q "$PW" \
    && ! printf '%s' "$page" | grep -q 'naive+https://user' && printf '%s' "$page" | grep -q 'class=pwt' \
    && printf '%s' "$page" | grep -q 'class=advbox' && printf '%s' "$page" | grep -q 'name=scheme' \
    && ! printf '%s' "$page" | grep -q '<details'; then
 	ok "an old saved link fills Server/Port/Username, the password stays masked and out of the page"
 else bad "naive page fields"; fi
 row() { printf '%s\n' "$page" | sed -n "s/.*<tr><td>$1<\\/td><td>\\(.*\\)<\\/td><\\/tr>.*/\\1/p" | head -1; }
-if [ "$(row 'Server:')" = nv.example ] && printf '%s' "$page" | grep -q 'id=egress data-port="8445"'; then ok "status: Server is the configured host, the egress cell carries the Naive port"; else bad "naive status row: $(row 'Server:')"; fi
+if [ "$(row 'Сервер')" = nv.example ] && printf '%s' "$page" | grep -q 'id=egress data-port="8445"'; then ok "status: Server is the configured host, the egress cell carries the Naive port"; else bad "naive status row: $(row 'Сервер')"; fi
 
 # --- 6. CGI POST: fields go to vpn.sh in a file, password not on a command line ---
 cat > "$TMP/vsh" <<X
@@ -111,7 +111,7 @@ echo '{"address":"px.example","port":1080}' > "$D/socks.json"
 r=
 for p in vless hy2 wg socks; do
 	echo $p > "$D/proto"; page=$(env REQUEST_METHOD=GET "$CGI" 2>/dev/null)
-	r="$r $(row 'Server:')/$(printf '%s' "$page" | sed -n 's/.*id=egress data-port="\([^"]*\)".*/\1/p')"
+	r="$r $(row 'Сервер')/$(printf '%s' "$page" | sed -n 's/.*id=egress data-port="\([^"]*\)".*/\1/p')"
 done
 if [ "$r" = ' vl.example/8443 198.51.100.20/4443 wg.example/51820 px.example/1080' ]; then ok "status: Server/port come from each protocol's own saved config (host name, or the IP when set by IP)"; else bad "status rows:$r"; fi
 
