@@ -1,13 +1,13 @@
 Package: vpn-panel-gl-inet
 Version: 1.5.0a5
-Depends: curl, jq, ucode, uhttpd, kmod-nft-tproxy
+Depends: curl, jq, ucode, uhttpd, kmod-nft-tproxy, openconnect, ip-full
 Replaces: aurora-router-panel, vless-router-panel
 Conflicts: aurora-router-panel, vless-router-panel
 License: MIT
 Section: net
 Priority: optional
 Architecture: all
-Installed-Size: 179
+Installed-Size: 199
 Maintainer: Xstrwe <https://github.com/Xstrwe>
 Source: https://github.com/Xstrwe/vpn.panel-gl.inet
 Description: vpn.panel-gl.inet: VPN panel for GL.iNet routers on OpenWrt (uhttpd :8088).
@@ -19,8 +19,12 @@ Description: vpn.panel-gl.inet: VPN panel for GL.iNet routers on OpenWrt (uhttpd
  the Install VLESS, Install Hysteria 2, Install Naive and Install WireGuard
  buttons on the page install the official build of each one (nothing is
  downloaded when the package is installed).
- Every protocol is its own service: VLESS = Xray, Hysteria = hysteria, Naive = naive (+ dnsproxy for DNS), WireGuard = kernel interface; only one runs at a time and none goes through another. WireGuard needs kmod-wireguard and wireguard-tools (optional). Every client is optional.
+ OpenConnect (Cisco AnyConnect / ocserv) is the openconnect package from
+ the OpenWrt feed: it is a dependency, so installing this package installs
+ and wires the OpenConnect client too (service openconnect-client, tun
+ interface oc-aurora, own routing table; it never changes the default route).
+ Every protocol is its own service: VLESS = Xray, Hysteria = hysteria, Naive = naive (+ dnsproxy for DNS), WireGuard = kernel interface, OpenConnect = openconnect (tun); only one runs at a time and none goes through another. WireGuard needs kmod-wireguard and wireguard-tools (optional).
 Filename: vpn-panel-gl-inet_1.5.0a5_all.ipk
-Size: 60388
-SHA256sum: faf13f721721ffb30d535e10cef695a600c8bbf91cd9a77ff7c00bc3bfb9a95e
+Size: 65845
+SHA256sum: 8ec901fe07ce6c202cbdd5fda0ea7091827c15d09074024efdac2842f8d6a7e8
 
