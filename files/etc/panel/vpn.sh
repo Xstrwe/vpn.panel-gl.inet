@@ -1,10 +1,11 @@
 #!/bin/sh
 # vpn.sh save <linkfile> | hy2save <linkfile> | naivesave <fieldsfile|linkfile> | naive-show | wgsave <conffile>
+#         | ocsave <fieldsfile> | oc-show
 #         | sockssave <json> | httpsave <json>
-#         | store vless|hy2|naive|wg|socks|http <file> | proto vless|hy2|naive|wg|socks|http
-#         | mode ru|all | on | off | status | restart | restart-svc xray|naive|hysteria|wireguard | recover | egress
+#         | store vless|hy2|naive|wg|oc|socks|http <file> | proto vless|hy2|naive|wg|oc|socks|http
+#         | mode ru|all | on | off | status | restart | restart-svc xray|naive|hysteria|wireguard|openconnect | recover | egress
 #         | health | probe 204|youtube|ip|speed
-#         | install xray|hy2|naive|wg | install-status [xray|hy2|naive|wg]
+#         | install xray|hy2|naive|wg|oc | install-status [xray|hy2|naive|wg|oc]
 #         | autoset <proto> <0|1> <1h|6h|24h>
 #         | src <proto> <infile> <outfile> <0|1> | update <proto>
 #         | mergecfg socks|http <base.json> <settings.json> <out.json>
@@ -16,11 +17,15 @@ HYSTERIA_BIN=${VLESS_HYSTERIA_BIN:-/usr/bin/hysteria}
 NAIVE_BIN=${VLESS_NAIVE_BIN:-/usr/bin/naive}
 WG_BIN=${VLESS_WG_BIN:-/usr/bin/wg}
 WGIF=wg-aurora
+OCD=${VLESS_OC_DIR:-/etc/openconnect}
+OC_BIN=${VLESS_OC_BIN:-/usr/sbin/openconnect}
+OCIF=oc-aurora
 AURORA_SPLIT=${VLESS_AURORA_SPLIT:-/usr/libexec/vpn-panel/aurora-split.sh}
 # per-protocol split configs and server addresses (read by aurora-split.sh)
 export AURORA_HY_SPLIT=$HYD/split.conf AURORA_HY_SERVER_IP=$HYD/server_ip
 export AURORA_NV_SPLIT=$NAD/split.conf AURORA_NV_SERVER_IP=$NAD/server_ip
 export AURORA_WG_SPLIT=$D/wg.split.conf AURORA_WG_SERVER_IP=$D/wg.server_ip
+export AURORA_OC_SPLIT=$OCD/split.conf AURORA_OC_SERVER_IP=$OCD/server_ip
 AU_LIB=${VLESS_AU_LIB:-/usr/libexec/vpn-panel/autoupdate-lib.sh}
 INITD=${VLESS_INITD:-/etc/init.d}
 STABLE_SECS=${VLESS_AU_STABLE_SECS:-3}
@@ -42,6 +47,9 @@ wg_inst(){ # wireguard-tools and the kernel module are present
   [ -d "${VLESS_WG_SYSMOD:-/sys/module/wireguard}" ] || ls "${VLESS_WG_KO:-/lib/modules/$(uname -r)}"/wireguard.ko >/dev/null 2>&1
 }
 wg_up(){ ip link show "$WGIF" >/dev/null 2>&1; }
+# OpenConnect is a tun interface (init script openconnect-client); it counts as up once the server gave it an address.
+oc_inst(){ [ -x "$OC_BIN" ]; }
+oc_up(){ ip -4 addr show dev "$OCIF" 2>/dev/null | grep -q 'inet '; }
 xports_busy(){ # 0 if any of tcp 10808/12346 or udp 12345 is still bound
   [ -n "${VLESS_AU_PORTS_BUSY:-}" ] && return 0
   netstat -lnt 2>/dev/null | grep -qE ':(10808|12346) ' && return 0
@@ -89,7 +97,7 @@ xrestart(){
 au_tproxy(){
   [ -f $D/tproxy.disabled ] && return 0
   # Xray only steers traffic while it is the active protocol (proto file, not the stale $PROTO)
-  case "$(cat $D/proto 2>/dev/null)" in hy2|naive|wg) $D/tproxy.sh down >/dev/null 2>&1; return 0;; esac
+  case "$(cat $D/proto 2>/dev/null)" in hy2|naive|wg|oc) $D/tproxy.sh down >/dev/null 2>&1; return 0;; esac
   if [ -n "${VLESS_AU_TPROXY:-}" ]; then sh "$VLESS_AU_TPROXY" up; return $?; fi
   $D/tproxy.sh up
 }
@@ -109,17 +117,18 @@ au_fetch(){
   [ "$sz" -le 1048576 ] || err "auto-update response is too large"
 }
 # ---------------------------------------------------------------------------
-# Native protocols: Hysteria, Naive and WireGuard. Each is its own service with
+# Native protocols: Hysteria, Naive, WireGuard and OpenConnect. Each is its own service with
 # its own config files and its own steering rules (aurora-split.sh); Xray is not
 # involved. The only code shared between protocols is the switcher below, which
 # decides which protocol is active and stops the others.
 # ---------------------------------------------------------------------------
-is_native(){ case "$1" in hy2|naive|wg) return 0;; esac; return 1; }
+is_native(){ case "$1" in hy2|naive|wg|oc) return 0;; esac; return 1; }
 nat_set(){ # sets NSVC (init script), NSP (split id), NCFG (config), NNAME
   case "$1" in
     hy2) NSVC=hysteria-client; NSP=hy; NCFG=$HYD/client.yaml; NSPLIT=$HYD/split.conf; NNAME=Hysteria;;
     naive) NSVC=naive-client; NSP=nv; NCFG=$NAD/config.json; NSPLIT=$NAD/split.conf; NNAME=Naive;;
     wg) NSVC=wireguard-client; NSP=wg; NCFG=$D/wg.json; NSPLIT=$D/wg.split.conf; NNAME=WireGuard;;
+    oc) NSVC=openconnect-client; NSP=oc; NCFG=$OCD/config.json; NSPLIT=$OCD/split.conf; NNAME=OpenConnect;;
   esac
 }
 nat_running(){
@@ -127,6 +136,7 @@ nat_running(){
     hy2) pidof hysteria >/dev/null 2>&1;;
     naive) pidof naive >/dev/null 2>&1;;
     wg) wg_up;;
+    oc) oc_up;;
     *) pidof xray >/dev/null 2>&1;;
   esac
 }
@@ -135,6 +145,7 @@ nat_inst(){
     hy2) [ -x "$HYSTERIA_BIN" ];;
     naive) [ -x "$NAIVE_BIN" ];;
     wg) wg_inst;;
+    oc) oc_inst;;
   esac
 }
 # One connectivity check through the protocol's own local entry (never through another protocol).
@@ -143,6 +154,7 @@ nat_probe_once(){
     hy2) _c=$(curl -s -o /dev/null -m 12 -w '%{http_code}' --socks5-hostname 127.0.0.1:10818 https://www.google.com/generate_204 2>/dev/null);;
     naive) _c=$(curl -s -o /dev/null -m 12 -w '%{http_code}' --socks5-hostname 127.0.0.1:10828 https://www.google.com/generate_204 2>/dev/null);;
     wg) _c=$(curl -4 -s -o /dev/null -m 12 -w '%{http_code}' --interface "$WGIF" https://www.google.com/generate_204 2>/dev/null);;
+    oc) _c=$(curl -4 -s -o /dev/null -m 12 -w '%{http_code}' --interface "$OCIF" https://www.google.com/generate_204 2>/dev/null);;
     *) _c=$(curl -s -o /dev/null -m 12 -w '%{http_code}' --socks5-hostname 127.0.0.1:10808 https://www.google.com/generate_204 2>/dev/null);;
   esac
   [ "$_c" = 204 ]
@@ -169,6 +181,7 @@ nat_dns_check(){
 nat_reason(){
   case "$1" in
     wg) wg_reason;;
+    oc) oc_reason;;
     *) nat_set "$1"; tr '\n' ' ' < "/tmp/aurora-restart-$NSVC.err" 2>/dev/null | sed 's/  */ /g; s/ $//';;
   esac
 }
@@ -178,6 +191,7 @@ nat_start(){
     hy2) restart_init hysteria-client hysteria "$2";;
     naive) restart_init naive-client naive "$2";;
     wg) WGEN=$2; wg_restart;;
+    oc) OCEN=$2; oc_restart;;
   esac
 }
 nat_steer(){ # $1 proto, $2 up|down
@@ -194,6 +208,8 @@ nat_stop(){
   nat_set "$1"
   svc "$NSVC" 0
   [ "$1" = wg ] && { ip rule del oif "$WGIF" lookup 871 2>/dev/null; true; }
+  [ "$1" = oc ] && { ip rule del oif "$OCIF" lookup 881 2>/dev/null; true; }
+  true
 }
 xray_enable(){ [ -x "$INITD/xray-client" ] && "$INITD/xray-client" enable >/dev/null 2>&1; true; }
 xray_stop(){
@@ -210,7 +226,7 @@ xray_rollback(){ # restore Xray's previous state after a failed start ($1 = prev
 stop_others(){
   [ -n "$SAVE_ONLY" ] && return 0
   case "$1" in vless|socks|http) ;; *) xray_stop;; esac
-  for _q in hy2 naive wg; do [ "$_q" = "$1" ] || { nat_stop "$_q"; }; done
+  for _q in hy2 naive wg oc; do [ "$_q" = "$1" ] || { nat_stop "$_q"; }; done
 }
 # Files that belong to one native protocol (for a rollback that cannot touch the others).
 nat_files(){
@@ -218,6 +234,7 @@ nat_files(){
     hy2) echo "$HYD/client.yaml $HYD/client.yaml.prev $D/hy2.txt $HYD/server_ip";;
     naive) echo "$NAD/config.json $NAD/config.json.prev $D/naive.txt $NAD/server_ip";;
     wg) echo "$D/wg.json $D/wg.conf $D/wg.resolved $D/wg.server_ip";;
+    oc) echo "$OCD/config.json $OCD/server_ip";;
   esac
 }
 nat_bak(){ mkdir -p "$2"; for f in $(nat_files "$1"); do [ -e "$f" ] && cp -a "$f" "$2/$(echo "$f" | tr / _)"; done; true; }
@@ -314,6 +331,7 @@ steer_present(){
     hy2) nft list table inet aurora_hy >/dev/null 2>&1;;
     naive) nft list table inet aurora_nv >/dev/null 2>&1;;
     wg) nft list table inet aurora_wg >/dev/null 2>&1;;
+    oc) nft list table inet aurora_oc >/dev/null 2>&1;;
     *) nft list table inet xray >/dev/null 2>&1;;
   esac
 }
@@ -570,6 +588,64 @@ store_wg(){
   [ -n "$_ip" ] && echo "$_ip" > $D/wg.server_ip
   return 0
 }
+# OpenConnect card: key=value fields (server, port, user, pass, authgroup, protocol, servercert)
+# -> $OCD/config.json (0600, read by oc-run.sh). An empty password keeps the saved one.
+oc_get(){ jq -r ".$1 // empty | tostring" "$OCD/config.json" 2>/dev/null; }
+store_oc(){
+  _s=; _po=; _u=; _pa=; _g=; _pr=; _c=
+  while IFS= read -r _ln || [ -n "$_ln" ]; do
+    _k=${_ln%%=*}; _v=${_ln#*=}
+    case "$_k" in
+      server) _s=$_v;; port) _po=$_v;; user) _u=$_v;; pass) _pa=$_v;;
+      authgroup) _g=$_v;; protocol) _pr=$_v;; servercert) _c=$_v;;
+    esac
+  done < "$1"
+  # a pasted https://host:port/path becomes the server (and the port, unless one is typed)
+  _s=$(printf '%s' "$_s" | tr -d ' \t\r'); _po=$(printf '%s' "$_po" | tr -d ' \t\r')
+  _s=${_s#https://}; _s=${_s#http://}; _s=${_s%%/*}
+  case "$_s" in
+    \[*\]:*) _hp=${_s##*]:}; _s=${_s%%]*}; _s=${_s#[}; [ -n "$_po" ] || _po=$_hp;;
+    \[*\]) _s=${_s#[}; _s=${_s%]};;
+    *:*:*) ;;
+    *:*) _hp=${_s##*:}; _s=${_s%:*}; [ -n "$_po" ] || _po=$_hp;;
+  esac
+  [ -n "$_s" ] || err "Enter the OpenConnect server"
+  [ "${#_s}" -le 253 ] && printf '%s' "$_s" | grep -qE '^[A-Za-z0-9.:_-]+$' || err "invalid OpenConnect server"
+  [ -n "$_po" ] || _po=443
+  case "$_po" in *[!0-9]*) err "enter a port from 1 to 65535";; esac
+  [ "$_po" -ge 1 ] && [ "$_po" -le 65535 ] || err "enter a port from 1 to 65535"
+  [ -n "$_u" ] || err "Enter the OpenConnect username"
+  [ "${#_u}" -le 256 ] && [ "${#_pa}" -le 256 ] || err "login or password is too long"
+  [ -n "$_pr" ] || _pr=anyconnect
+  case "$_pr" in anyconnect|nc|gp|pulse|f5|fortinet|array) ;; *) err "unknown OpenConnect protocol";; esac
+  [ "${#_g}" -le 128 ] || err "the group name is too long"
+  _c=$(printf '%s' "$_c" | tr -d ' \t\r')
+  [ -z "$_c" ] || printf '%s' "$_c" | grep -qE '^[A-Za-z0-9:=/+_-]{8,200}$' || err "invalid server certificate fingerprint"
+  [ -n "$_pa" ] || _pa=$(oc_get pass)
+  [ -n "$_pa" ] || err "Enter the OpenConnect password"
+  # the server address stays outside the tunnel (steering bypass) and is used to reconnect without DNS
+  _ip=$(resolve_host_ip "$_s")
+  if [ -z "$_ip" ]; then
+    case "$_s" in
+      *:*) ;;
+      *) [ "$_s" = "$(oc_get server)" ] && _ip=$(cat "$OCD/server_ip" 2>/dev/null)
+         [ -n "$_ip" ] || err "Could not resolve the OpenConnect server $_s";;
+    esac
+  fi
+  mkdir -p "$OCD"
+  ( umask 077; jq -n --arg s "$_s" --argjson p "$_po" --arg u "$_u" --arg w "$_pa" --arg g "$_g" --arg pr "$_pr" --arg c "$_c" \
+      '{server:$s,port:$p,user:$u,pass:$w,authgroup:$g,protocol:$pr,servercert:$c}' > "$OCD/config.json.tmp" ) || err "could not write the OpenConnect settings"
+  mv "$OCD/config.json.tmp" "$OCD/config.json"; chmod 600 "$OCD/config.json"
+  if [ -n "$_ip" ]; then echo "$_ip" > "$OCD/server_ip"; else rm -f "$OCD/server_ip"; fi
+  return 0
+}
+# The card's fields as JSON (never the password: only whether one is saved).
+oc_show(){
+  _hp=false; [ -n "$(oc_get pass)" ] && _hp=true
+  jq -n --arg s "$(oc_get server)" --arg p "$(oc_get port)" --arg u "$(oc_get user)" --argjson hp "$_hp" \
+    --arg g "$(oc_get authgroup)" --arg pr "$(oc_get protocol)" --arg c "$(oc_get servercert)" \
+    '{server:$s,port:$p,user:$u,has_pass:$hp,authgroup:$g,protocol:(if $pr=="" then "anyconnect" else $pr end),servercert:$c}'
+}
 # Resolve a hostname or IPv4 literal to an IPv4 address (for the tproxy bypass set).
 # IPv6 literals return empty (the bypass set is IPv4-only).
 resolve_host_ip(){
@@ -703,8 +779,9 @@ store_proto(){
     hy2) store_hy2 "$2" ;;
     naive) store_naive "$2" ;;
     wg) store_wg "$2" ;;
+    oc) store_oc "$2" ;;
     socks|http) store_proxy "$1" "$2" ;;
-    *) err "store vless|hy2|naive|wg|socks|http" ;;
+    *) err "store vless|hy2|naive|wg|oc|socks|http" ;;
   esac
 }
 do_src(){ # proto infile outfile fetch(0|1)
@@ -963,6 +1040,45 @@ restart_wireguard(){
     fail_restart "$msg" "CHECK /ETC/XRAY/WG.JSON AND LOGREAD -E WIREGUARD, THEN RESTART AGAIN"
   fi
 }
+# Bring the native OpenConnect service up: openconnect logs in, then its vpnc-script
+# (oc-script.sh) gives oc-aurora its address. oc_restart returns 0/1 and leaves the reason
+# in the err file; restart_openconnect reports a failure as a banner.
+oc_errf=/tmp/aurora-restart-openconnect-client.err
+oc_reason(){ tr '\n' ' ' < "$oc_errf" 2>/dev/null | sed 's/  */ /g; s/ $//'; }
+oc_restart(){
+  : > "$oc_errf"
+  if [ -n "${VLESS_AU_SVC_RESTART:-}" ]; then
+    sh "$VLESS_AU_SVC_RESTART" openconnect-client openconnect || return 1
+    oc_up; return $?
+  fi
+  if [ ! -x "$INITD/openconnect-client" ]; then
+    echo "no script $INITD/openconnect-client" > "$oc_errf"
+    return 3
+  fi
+  [ "${OCEN:-1}" = 0 ] || "$INITD/openconnect-client" enable >>"$oc_errf" 2>&1 || true
+  "$INITD/openconnect-client" restart >>"$oc_errf" 2>&1 || true
+  _n=0
+  while [ "$_n" -lt "${VLESS_OC_WAIT:-25}" ]; do
+    oc_up && return 0
+    sleep 1; _n=$((_n+1))
+  done
+  logread -e openconnect 2>/dev/null | tail -n 2 | sed 's/^.*openconnect[^:]*: //' >> "$oc_errf"
+  [ -s "$oc_errf" ] || echo "interface $OCIF did not come up" > "$oc_errf"
+  return 1
+}
+restart_openconnect(){
+  if ! oc_restart; then
+    e=$(oc_reason)
+    case "$e" in
+      *no\ script*)
+        fail_restart "SCRIPT MISSING: /ETC/INIT.D/OPENCONNECT-CLIENT" "REINSTALL THE VPN-PANEL-GL-INET PACKAGE: IT PROVIDES THE START SCRIPT"
+        ;;
+    esac
+    msg="OPENCONNECT DID NOT START"
+    [ -n "$e" ] && msg="$msg: $(upper "$e")"
+    fail_restart "$msg" "CHECK THE SERVER, THE PORT, THE LOGIN AND THE PASSWORD ON THE OPENCONNECT CARD AND LOGREAD -E OPENCONNECT, THEN RESTART AGAIN"
+  fi
+}
 restart_xray(){
   [ -f "$D/tproxy.disabled" ] || RECOVER_ON_FAIL=1
   _mark=""
@@ -1022,11 +1138,13 @@ do_restart(){
     naive) require_bin "$NAIVE_BIN" NAIVE; nat_steer naive down; NAEN=1; restart_naive; nat_steer naive up;;
     wg) wg_inst || fail_restart "WIREGUARD IS NOT INSTALLED" "INSTALL THE PACKAGES: OPKG UPDATE && OPKG INSTALL KMOD-WIREGUARD WIREGUARD-TOOLS"
         nat_steer wg down; WGEN=1; restart_wireguard; nat_steer wg up;;
+    oc) oc_inst || fail_restart "OPENCONNECT IS NOT INSTALLED" "INSTALL THE PACKAGE: OPKG UPDATE && OPKG INSTALL OPENCONNECT"
+        nat_steer oc down; OCEN=1; restart_openconnect; nat_steer oc up;;
     *) require_bin "$XRAY_BIN" XRAY; check_xray; restart_xray;;
   esac
   echo OK
 }
-# Restart exactly one service: xray | naive | hysteria | wireguard. Each is its own
+# Restart exactly one service: xray | naive | hysteria | wireguard | openconnect. Each is its own
 # service; the active protocol is never changed and no other service is touched.
 do_restart_svc(){
   rm -f /tmp/xray-restart.err
@@ -1057,7 +1175,15 @@ do_restart_svc(){
       [ "$PROTO" = naive ] && nat_steer naive down
       restart_naive
       [ "$PROTO" = naive ] && nat_steer naive up;;
-    *) fail_restart "UNKNOWN SERVICE" "CHOOSE XRAY, NAIVE, HYSTERIA OR WIREGUARD";;
+    openconnect)
+      # Native OpenConnect service only: Xray and the other services are never touched.
+      oc_inst || fail_restart "OPENCONNECT IS NOT INSTALLED" "INSTALL THE PACKAGE: OPKG UPDATE && OPKG INSTALL OPENCONNECT"
+      [ -s "$OCD/config.json" ] || fail_restart "FILE MISSING: /ETC/OPENCONNECT/CONFIG.JSON" "FILL IN THE OPENCONNECT FIELDS AND PRESS «ПОДКЛЮЧИТЬ OPENCONNECT»"
+      OCEN=0; [ "$PROTO" = oc ] && OCEN=1
+      [ "$PROTO" = oc ] && nat_steer oc down
+      restart_openconnect
+      [ "$PROTO" = oc ] && nat_steer oc up;;
+    *) fail_restart "UNKNOWN SERVICE" "CHOOSE XRAY, NAIVE, HYSTERIA, WIREGUARD OR OPENCONNECT";;
   esac
   echo OK
 }
@@ -1077,7 +1203,7 @@ egress_valid(){
 egress_key(){
   nat_set "$PROTO" 2>/dev/null
   case "$PROTO" in
-    hy2|naive|wg) _cf=$NCFG;; *) _cf=$D/config.json;;
+    hy2|naive|wg|oc) _cf=$NCFG;; *) _cf=$D/config.json;;
   esac
   printf '%s|%s' "$PROTO" "$(stat -c %Y "$_cf" 2>/dev/null)"
 }
@@ -1087,6 +1213,7 @@ egress_fetch(){
     hy2) curl -fsS -m 3 --socks5-hostname 127.0.0.1:10818 https://api.ipify.org 2>/dev/null;;
     naive) curl -fsS -m 3 --socks5-hostname 127.0.0.1:10828 https://api.ipify.org 2>/dev/null;;
     wg) curl -4 -fsS -m 3 --interface "$WGIF" https://api.ipify.org 2>/dev/null;;
+    oc) curl -4 -fsS -m 3 --interface "$OCIF" https://api.ipify.org 2>/dev/null;;
     *) curl -fsS -m 3 --socks5-hostname 127.0.0.1:10808 https://api.ipify.org 2>/dev/null;;
   esac
 }
@@ -1098,6 +1225,7 @@ entry_curl(){
     hy2) curl --socks5-hostname 127.0.0.1:10818 "$@";;
     naive) curl --socks5-hostname 127.0.0.1:10828 "$@";;
     wg) curl -4 --interface "$WGIF" "$@";;
+    oc) curl -4 --interface "$OCIF" "$@";;
     *) curl --socks5-hostname 127.0.0.1:10808 "$@";;
   esac
 }
@@ -1172,6 +1300,10 @@ naivesave)
   [ -x "$NAIVE_BIN" ] || err "Install naive first: /usr/libexec/vpn-panel/install-naive.sh"
   vpn_off && SAVE_ONLY=1; native_switch naive "$2";;
 wgsave) vpn_off && SAVE_ONLY=1; native_switch wg "$2";;
+oc-show) oc_show;;
+ocsave)
+  oc_inst || err "Install OpenConnect first: opkg update && opkg install openconnect"
+  vpn_off && SAVE_ONLY=1; native_switch oc "$2";;
 reload-with) store_proto "$3" "$2"; is_native "$3" && { native_reload "$3" || err "$3 did not come up with the new config"; }; echo OK;;
 sockssave) store_proxy socks "$2"; vpn_off && SAVE_ONLY=1; gen $D/link.txt "$MODE" socks;;
 httpsave) store_proxy http "$2"; vpn_off && SAVE_ONLY=1; gen $D/link.txt "$MODE" http;;
@@ -1179,8 +1311,8 @@ store) store_proto "$2" "$3"; echo OK;;
 mergecfg) merge_proxy_cfg "$2" "$3" "$4" "$5"; echo OK;;
 proto) case "$2" in
     vless|socks|http) gen $D/link.txt "$MODE" "$2";;
-    hy2|naive|wg) native_switch "$2";;
-    *) err "proto vless|hy2|naive|wg|socks|http";;
+    hy2|naive|wg|oc) native_switch "$2";;
+    *) err "proto vless|hy2|naive|wg|oc|socks|http";;
   esac;;
 mode) case "$2" in ru|all) ;; *) err "mode ru|all";; esac
   if is_native "$PROTO"; then native_mode "$PROTO" "$2"; else gen $D/link.txt "$2"; fi;;
@@ -1204,6 +1336,7 @@ off) touch $D/tproxy.disabled
     nat_set "$PROTO"
     [ -x "$INITD/$NSVC" ] && "$INITD/$NSVC" stop >/dev/null 2>&1
     [ "$PROTO" = wg ] && { ip rule del oif "$WGIF" lookup 871 2>/dev/null; true; }
+    [ "$PROTO" = oc ] && { ip rule del oif "$OCIF" lookup 881 2>/dev/null; true; }
   else
     $D/tproxy.sh down
     [ -x "$INITD/xray-client" ] && xstop
@@ -1215,6 +1348,7 @@ reactivate) # after an upgrade: rebuild the active native protocol's own config 
     hy2) native_switch hy2 "$D/hy2.txt";;
     naive) native_switch naive "$D/naive.txt";;
     wg) native_switch wg "$D/wg.conf";;
+    oc) native_switch oc;;
     *) exit 0;;
   esac;;
 install) exec ${VLESS_INSTALL_CLIENT:-/usr/libexec/vpn-panel/install-client.sh} start "$2";;
@@ -1242,17 +1376,20 @@ status)
   echo "hysteria=$(pidof hysteria >/dev/null && echo 1 || echo 0)"
   echo "naive=$(pidof naive >/dev/null && echo 1 || echo 0)"
   echo "wireguard=$(wg_up && echo 1 || echo 0)"
+  echo "openconnect=$(oc_up && echo 1 || echo 0)"
   echo "inst_xray=$([ -x "$XRAY_BIN" ] && echo 1 || echo 0)"
   echo "inst_hysteria=$([ -x "$HYSTERIA_BIN" ] && echo 1 || echo 0)"
   echo "inst_naive=$([ -x "$NAIVE_BIN" ] && echo 1 || echo 0)"
   echo "inst_wireguard=$(wg_inst && echo 1 || echo 0)"
   echo "wg_conf=$([ -s "$D/wg.json" ] && echo 1 || echo 0)"
+  echo "inst_openconnect=$(oc_inst && echo 1 || echo 0)"
+  echo "oc_conf=$([ -s "$OCD/config.json" ] && echo 1 || echo 0)"
   echo "tproxy=$(steer_present && echo 1 || echo 0)"
   echo "active_up=$(nat_running "$PROTO" && echo 1 || echo 0)"
   SM=$MODE
   if is_native "$PROTO"; then nat_set "$PROTO"; SM=$(sed 's/#.*//' "$NSPLIT" 2>/dev/null | awk '$1=="mode"{m=$2} END{print (m=="all"?"all":"ru")}'); fi
   echo "mode=$SM"; echo "proto=$PROTO"; SIPF=$D/server_ip
-  case "$PROTO" in hy2) SIPF=$HYD/server_ip;; naive) SIPF=$NAD/server_ip;; wg) SIPF=$D/wg.server_ip;; esac
+  case "$PROTO" in hy2) SIPF=$HYD/server_ip;; naive) SIPF=$NAD/server_ip;; wg) SIPF=$D/wg.server_ip;; oc) SIPF=$OCD/server_ip;; esac
   echo "server_ip=$(cat "$SIPF" 2>/dev/null)";;
 autoset)
   au_save_conf "$2" "$3" "$4" || err "autoset <proto> <0|1> <1h|6h|24h>"

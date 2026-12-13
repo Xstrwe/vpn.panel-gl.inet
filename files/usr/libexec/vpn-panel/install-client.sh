@@ -1,9 +1,9 @@
 #!/bin/sh
-# install-client.sh start <xray|hy2|naive|wg>   start an install in the background
-#                   run   <xray|hy2|naive|wg>   do the install in the foreground (used by start)
-#                   status [<xray|hy2|naive|wg>] print JSON: installed, version and install progress
+# install-client.sh start <xray|hy2|naive|wg|oc>   start an install in the background
+#                   run   <xray|hy2|naive|wg|oc>   do the install in the foreground (used by start)
+#                   status [<xray|hy2|naive|wg|oc>] print JSON: installed, version and install progress
 #
-# Button-driven installer for the four VPN clients. Each client is the official build
+# Button-driven installer for the five VPN clients. Each client is the official build
 # from its own developer and stays a separate program with its own service:
 #   xray   XTLS/Xray-core release zip -> /usr/bin/xray + geoip.dat, geosite.dat in /usr/share/xray
 #          (the files from the same release; checked against the published .dgst, SHA2-256)
@@ -15,6 +15,8 @@
 #          replaced together after both downloads are verified; Naive counts as installed only
 #          when both are present.
 #   wg     opkg: kmod-wireguard, wireguard-tools, ip-full
+#   oc     opkg: openconnect (with vpnc-scripts and kmod-tun), ip-full. The panel package already
+#          depends on openconnect, so this only repairs a router where it was removed.
 # Progress goes to /tmp/aurora-install-<proto>.json:
 #   {"state":"running|done|error","percent":0-100,"stage":"...","error":"...","version":"..."}
 # Only one install runs at a time. A running service is touched only when its own binary is
@@ -30,6 +32,7 @@ NAIVE_BIN=${VLESS_NAIVE_BIN:-/usr/bin/naive}
 # naive-client starts the DNS helper as `command -v dnsproxy`; keep that same binary when one exists
 DNSPROXY_BIN=${VLESS_DNSPROXY_BIN:-$(command -v dnsproxy 2>/dev/null || echo /usr/bin/dnsproxy)}
 WG_BIN=${VLESS_WG_BIN:-/usr/bin/wg}
+OC_BIN=${VLESS_OC_BIN:-/usr/sbin/openconnect}
 XRAY_ASSET=${VLESS_XRAY_ASSET:-/usr/share/xray}
 GH=${AURORA_GH_API:-https://api.github.com}
 DL=${AURORA_GH_DL:-https://github.com}
@@ -40,11 +43,11 @@ LOG=$SD/aurora-install-$P.log
 # shellcheck disable=SC1091
 . "$HERE/install-lib.sh"
 
-usage() { echo "usage: install-client.sh start|run <xray|hy2|naive|wg> | status [xray|hy2|naive|wg]"; exit 1; }
+usage() { echo "usage: install-client.sh start|run <xray|hy2|naive|wg|oc> | status [xray|hy2|naive|wg|oc]"; exit 1; }
 dnsproxy_version() {
 	"$DNSPROXY_BIN" --version 2>/dev/null | grep -o 'v\{0,1\}[0-9][0-9]*\.[0-9][0-9.]*[0-9a-z-]*' | head -1 | sed 's/^v//'
 }
-valid() { case "$1" in xray|hy2|naive|wg) return 0 ;; esac; return 1; }
+valid() { case "$1" in xray|hy2|naive|wg|oc) return 0 ;; esac; return 1; }
 
 # ---------- what is installed ----------
 is_installed() {
@@ -53,6 +56,7 @@ is_installed() {
 		hy2) [ -x "$HYSTERIA_BIN" ] ;;
 		naive) [ -x "$NAIVE_BIN" ] && [ -x "$DNSPROXY_BIN" ] ;;
 		wg) [ -x "$WG_BIN" ] && { [ -d "${VLESS_WG_SYSMOD:-/sys/module/wireguard}" ] || ls "${VLESS_WG_KO:-/lib/modules/$(uname -r)}"/wireguard.ko >/dev/null 2>&1; } ;;
+		oc) [ -x "$OC_BIN" ] ;;
 	esac
 }
 version_of() {
@@ -63,6 +67,9 @@ version_of() {
 		wg) _v=$(opkg list-installed wireguard-tools 2>/dev/null | awk '{print $3}')
 			[ -n "$_v" ] || _v=$("$WG_BIN" --version 2>/dev/null | sed -n '1s/^wireguard-tools v\{0,1\}\([^ ]*\).*/\1/p')
 			echo "$_v" ;;
+		oc) _v=$(opkg list-installed openconnect 2>/dev/null | awk '{print $3}')
+			[ -n "$_v" ] || _v=$("$OC_BIN" --version 2>/dev/null | sed -n '1s/^OpenConnect version v\{0,1\}\([^ ]*\).*/\1/p')
+			printf '%s\n' "$_v" ;;
 	esac
 }
 
@@ -298,6 +305,22 @@ do_wg() {
 	is_installed wg || fail "the packages are installed but the WireGuard kernel module is not available (a reboot may be needed)"
 }
 
+do_oc() {
+	STAGE=checking; progress 1 checking
+	command -v opkg >/dev/null 2>&1 || fail "opkg is not available on this system"
+	space "$TMP" 4000; space /usr/lib 3000
+	UPG=0; is_installed oc && UPG=1
+	STAGE=pkg-update; progress 5 pkg-update
+	opkg update >"$TMP/opkg.log" 2>&1 || fail "opkg update failed: $(tail -1 "$TMP/opkg.log")"
+	STAGE=pkg-tools; progress 40 pkg-tools
+	opkg install openconnect >"$TMP/opkg.log" 2>&1 || fail "could not install openconnect: $(tail -1 "$TMP/opkg.log")"
+	[ "$UPG" = 1 ] && { opkg upgrade openconnect >"$TMP/opkg.log" 2>&1 || fail "could not upgrade openconnect: $(tail -1 "$TMP/opkg.log")"; }
+	STAGE=pkg-ip; progress 75 pkg-ip
+	opkg install ip-full >"$TMP/opkg.log" 2>&1 || fail "could not install ip-full: $(tail -1 "$TMP/opkg.log")"
+	STAGE=verifying; progress 92 verifying
+	is_installed oc || fail "the package is installed but $OC_BIN is missing"
+}
+
 # ---------- commands ----------
 lock_alive() {
 	_pid=$(cat "$LOCK/pid" 2>/dev/null)
@@ -335,7 +358,7 @@ status_one() { # proto
 case "$CMD" in
 	status)
 		if [ -n "$P" ]; then valid "$P" || usage; SF=$SD/aurora-install-$P.json; status_one "$P"; exit 0; fi
-		for _p in xray hy2 naive wg; do status_one "$_p"; done | jq -sc 'map({key:.proto,value:.})|from_entries'
+		for _p in xray hy2 naive wg oc; do status_one "$_p"; done | jq -sc 'map({key:.proto,value:.})|from_entries'
 		exit 0 ;;
 	start)
 		valid "$P" || usage
@@ -371,6 +394,7 @@ case "$CMD" in
 			hy2) do_hy2 ;;
 			naive) do_naive ;;
 			wg) do_wg ;;
+			oc) do_oc ;;
 		esac
 		VER=$(version_of "$P")
 		FINISHED=1

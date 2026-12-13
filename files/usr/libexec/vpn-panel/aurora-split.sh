@@ -1,11 +1,12 @@
 #!/bin/sh
-# aurora-split.sh <hy|nv|wg> up|down|render|conf
+# aurora-split.sh <hy|nv|wg|oc> up|down|render|conf
 #
 # Traffic steering for the protocols that have no routing of their own. Every
 # protocol owns its table and its split config; nothing is shared at run time:
 #   hy  Hysteria  table inet aurora_hy  /etc/hysteria/split.conf  tcpRedirect :12356, udpTProxy :12355, DNS forwarder :536454
 #   nv  Naive     table inet aurora_nv  /etc/naive/split.conf     redir :12366, DNS (dnsproxy over TCP) :5374
 #   wg  WireGuard table inet aurora_wg  /etc/xray/wg.split.conf   fwmark -> table 871 -> wg-aurora, masquerade
+#   oc  OpenConnect table inet aurora_oc /etc/openconnect/split.conf fwmark -> table 881 -> oc-aurora, masquerade
 # (VLESS keeps its own tproxy table and Xray routing rules.)
 #
 # split.conf lines (anything after # is a comment):
@@ -21,13 +22,19 @@ IPC=${AURORA_IP:-ip}
 GEO=${AURORA_GEOIP_SH:-$(dirname "$0")/aurora-geoip.sh}
 LAN=${AURORA_LAN_IF:-br-lan}
 WGIF=wg-aurora
+OCIF=oc-aurora
 
 case "$P" in
 	hy) NAME=Hysteria; TABLE=aurora_hy; CONF=${AURORA_HY_SPLIT:-/etc/hysteria/split.conf}; SIPF=${AURORA_HY_SERVER_IP:-/etc/hysteria/server_ip};;
 	nv) NAME=Naive; TABLE=aurora_nv; CONF=${AURORA_NV_SPLIT:-/etc/naive/split.conf}; SIPF=${AURORA_NV_SERVER_IP:-/etc/naive/server_ip};;
 	wg) NAME=WireGuard; TABLE=aurora_wg; CONF=${AURORA_WG_SPLIT:-/etc/xray/wg.split.conf}; SIPF=${AURORA_WG_SERVER_IP:-/etc/xray/wg.server_ip};;
-	*) echo "usage: aurora-split.sh hy|nv|wg up|down|render|conf" >&2; exit 2;;
+	oc) NAME=OpenConnect; TABLE=aurora_oc; CONF=${AURORA_OC_SPLIT:-/etc/openconnect/split.conf}; SIPF=${AURORA_OC_SERVER_IP:-/etc/openconnect/server_ip};;
+	*) echo "usage: aurora-split.sh hy|nv|wg|oc up|down|render|conf" >&2; exit 2;;
 esac
+
+# WireGuard and OpenConnect are kernel interfaces: marked traffic -> own table -> interface
+TIF=$WGIF; MARK=0x5a000000
+[ "$P" = oc ] && { TIF=$OCIF; MARK=0x5b000000; }
 
 PRIVATE="0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16, 224.0.0.0/4, 240.0.0.0/4"
 
@@ -138,27 +145,27 @@ NFT
 }
 NFT
 	;;
-	wg) cat <<NFT
+	wg|oc) cat <<NFT
   chain mark_pre {
     type filter hook prerouting priority mangle; policy accept;
     iifname != "$LAN" return
     meta nfproto != ipv4 return
     ip daddr @direct4 return
-    counter meta mark set meta mark & 0x00ffffff | 0x5a000000
+    counter meta mark set meta mark & 0x00ffffff | $MARK
   }
   chain dns_out {
     type route hook output priority mangle; policy accept;
     meta nfproto != ipv4 return
     ip daddr @direct4 return
-    meta l4proto { tcp, udp } th dport 53 counter meta mark set meta mark & 0x00ffffff | 0x5a000000
+    meta l4proto { tcp, udp } th dport 53 counter meta mark set meta mark & 0x00ffffff | $MARK
   }
   chain mss {
     type filter hook forward priority mangle; policy accept;
-    oifname "$WGIF" tcp flags syn tcp option maxseg size set rt mtu
+    oifname "$TIF" tcp flags syn tcp option maxseg size set rt mtu
   }
   chain masq {
     type nat hook postrouting priority srcnat; policy accept;
-    oifname "$WGIF" counter masquerade
+    oifname "$TIF" counter masquerade
   }
 }
 NFT
@@ -166,12 +173,12 @@ NFT
 	esac
 }
 
-fw4_forward() { # add|del the lan -> wg-aurora accept rule in fw4's forward chain
+fw4_forward() { # add|del the lan -> wg-aurora / oc-aurora accept rule in fw4's forward chain
 	$NFT list chain inet fw4 forward >/dev/null 2>&1 || return 0
-	for h in $($NFT -a list chain inet fw4 forward 2>/dev/null | sed -n 's/.*aurora-wg.*# handle \([0-9]*\)$/\1/p'); do
+	for h in $($NFT -a list chain inet fw4 forward 2>/dev/null | sed -n "s/.*aurora-$P\".*# handle \\([0-9]*\\)\$/\\1/p"); do
 		$NFT delete rule inet fw4 forward handle "$h" 2>/dev/null
 	done
-	[ "$1" = add ] && $NFT insert rule inet fw4 forward iifname "$LAN" oifname "$WGIF" accept comment "aurora-wg"
+	[ "$1" = add ] && $NFT insert rule inet fw4 forward iifname "$LAN" oifname "$TIF" accept comment "aurora-$P"
 	return 0
 }
 
@@ -193,6 +200,10 @@ up() {
 			$IPC rule del fwmark 0x5a000000/0xff000000 lookup 871 2>/dev/null
 			$IPC rule add fwmark 0x5a000000/0xff000000 lookup 871 pref 872
 			fw4_forward add;;
+		oc)
+			$IPC rule del fwmark 0x5b000000/0xff000000 lookup 881 2>/dev/null
+			$IPC rule add fwmark 0x5b000000/0xff000000 lookup 881 pref 882
+			fw4_forward add;;
 	esac
 	return 0
 }
@@ -202,6 +213,7 @@ down() {
 	case "$P" in
 		hy) $IPC rule del fwmark 0x11 lookup 111 2>/dev/null; $IPC route flush table 111 2>/dev/null;;
 		wg) $IPC rule del fwmark 0x5a000000/0xff000000 lookup 871 2>/dev/null; fw4_forward del;;
+		oc) $IPC rule del fwmark 0x5b000000/0xff000000 lookup 881 2>/dev/null; fw4_forward del;;
 	esac
 	return 0
 }
@@ -211,5 +223,5 @@ case "$ACT" in
 	down) down;;
 	render) ensure_conf; render;;
 	conf) ensure_conf; echo "$CONF";;
-	*) echo "usage: aurora-split.sh hy|nv|wg up|down|render|conf" >&2; exit 2;;
+	*) echo "usage: aurora-split.sh hy|nv|wg|oc up|down|render|conf" >&2; exit 2;;
 esac

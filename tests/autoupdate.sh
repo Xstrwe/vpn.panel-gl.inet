@@ -158,8 +158,8 @@ if grep -q 'auurl\|update link\|Empty — update\|>Save<' "$CGI"; then
 else
 	ok "CGI has no auto-update URL field, hint or Save button"
 fi
-if [ "$(grep -c '>Обновить сейчас<' "$CGI")" = 4 ] && [ "$(grep -c '>Подключить ' "$CGI")" = 6 ]; then
-	ok "CGI has Connect on 6 cards and Update now on the 4 VPN cards"
+if [ "$(grep -c '>Обновить сейчас<' "$CGI")" = 4 ] && [ "$(grep -c '>Подключить ' "$CGI")" = 7 ]; then
+	ok "CGI has Connect on 7 cards and Update now on the 4 VPN cards"
 else
 	bad "CGI button count"
 fi

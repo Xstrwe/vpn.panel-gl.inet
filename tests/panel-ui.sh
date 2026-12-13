@@ -701,11 +701,12 @@ fi
 
 # --- one row of services, each with its own small restart button ---
 nrb=$(printf '%s\n' "$html" | grep -o 'class=rb' | wc -l | tr -d ' ')
-if [ "$nrb" = 4 ] \
-   && printf '%s' "$svc" | grep -q 'Xray</span>.*<span class=svc>.*Naive</span>.*<span class=svc>.*Hysteria</span>.*<span class=svc>.*WireGuard</span>' \
+if [ "$nrb" = 5 ] \
+   && printf '%s' "$svc" | grep -q 'Xray</span>.*<span class=svc>.*Naive</span>.*<span class=svc>.*Hysteria</span>.*<span class=svc>.*WireGuard</span>.*<span class=svc>.*OpenConnect</span>' \
    && printf '%s\n' "$html" | grep -q 'name=svc value=wireguard' \
+   && printf '%s\n' "$html" | grep -q 'name=svc value=openconnect' \
    && grep -q 'button.rb{width:32px;height:32px}' "$CGI"; then
-	ok "services are one row: Xray / Naive / Hysteria / WireGuard, each with a small restart button"
+	ok "services are one row: Xray / Naive / Hysteria / WireGuard / OpenConnect, each with a small restart button"
 else
 	bad "service row (buttons=$nrb)"
 fi
@@ -1273,8 +1274,9 @@ nb=$(printf '%s' "$ihtml" | grep -o 'class=ib data-p=[a-z0-9]*[^>]*><svg[^>]*>.*
 if [ "$nb" = "Установить VLESS
 Установить Hysteria 2
 Установить Naive
-Установить WireGuard" ] && ! printf '%s' "$ihtml" | grep -q 'Install VLESS (Xray)'; then
-	ok "four install buttons: Install VLESS, Install Hysteria 2, Install Naive, Install WireGuard"
+Установить WireGuard
+Установить OpenConnect" ] && ! printf '%s' "$ihtml" | grep -q 'Install VLESS (Xray)'; then
+	ok "five install buttons: Install VLESS, Install Hysteria 2, Install Naive, Install WireGuard, Install OpenConnect"
 else
 	bad "install button labels: $nb"
 fi
@@ -1286,7 +1288,7 @@ if [ -n "$pos_act" ] && [ -n "$pos_ins" ] && [ -n "$pos_vpn" ] && [ "$pos_act" -
 else
 	bad "install block position act=$pos_act ins=$pos_ins vpn=$pos_vpn"
 fi
-if [ "$(printf '%s' "$ihtml" | grep -c 'class=ibar')" = 4 ] && [ "$(printf '%s' "$ihtml" | grep -c 'class=ipct')" = 4 ] \
+if [ "$(printf '%s' "$ihtml" | grep -c 'class=ibar')" = 5 ] && [ "$(printf '%s' "$ihtml" | grep -c 'class=ipct')" = 5 ] \
    && printf '%s' "$ihtml" | grep -q "?install-status" && printf '%s' "$ihtml" | grep -q "fetch('?install'"; then
 	ok "each button has a progress bar and a percent line, polled from ?install-status"
 else
@@ -1311,7 +1313,7 @@ else
 	bad "install-status endpoint: $st"
 fi
 rm -f "$TMP/ic.log"
-for c in xray hy2 naive wg; do
+for c in xray hy2 naive wg oc; do
 	body="client=$c"
 	printf '%s' "$body" | env VLESS_INSTALL_CLIENT="$TMP/hooks/ic-stub.sh" VLESS_PANEL_DIR="$D" REQUEST_METHOD=POST QUERY_STRING=install CONTENT_LENGTH=${#body} "$CGI" >/dev/null
 done
@@ -1320,8 +1322,9 @@ bo=$(printf '%s' "$body" | env VLESS_INSTALL_CLIENT="$TMP/hooks/ic-stub.sh" VLES
 if [ "$(cat "$TMP/ic.log")" = "start xray
 start hy2
 start naive
-start wg" ] && printf '%s' "$bo" | grep -q 'ERROR: unknown client'; then
-	ok "POST ?install starts only the four known clients; anything else is refused"
+start wg
+start oc" ] && printf '%s' "$bo" | grep -q 'ERROR: unknown client'; then
+	ok "POST ?install starts only the five known clients; anything else is refused"
 else
 	bad "install POST: $(cat "$TMP/ic.log") / $bo"
 fi
@@ -1358,29 +1361,29 @@ PYEND
 	I='{"installed":true,"version":"1","state":"idle","percent":0,"stage":"","error":""}'
 	N='{"installed":false,"version":"","state":"idle","percent":0,"stage":"","error":""}'
 	live() { printf '%s' "$rdom" | grep -o '<div class="c ic[^"]*" data-p="[a-z0-9]*"[^>]*>' | grep -v 'data-gone' | sed 's/.*data-p="\([a-z0-9]*\)".*/\1/' | tr '\n' ' '; }
-	rpage "{xray:$I,hy2:$I,naive:$I,wg:$I}"
+	rpage "{xray:$I,hy2:$I,naive:$I,wg:$I,oc:$I}"
 	if ! printf '%s' "$rdom" | grep -q 'id="install"' && ! printf '%s' "$rdom" | grep -q 'Установка VPN-клиентов'; then
-		ok "render: all four installed -> the whole install block (heading, cards, hint) is absent"
+		ok "render: all five installed -> the whole install block (heading, cards, hint) is absent"
 	else bad "render all installed: block still there"; fi
-	rpage "{xray:$I,hy2:$N,naive:$I,wg:$I}"
+	rpage "{xray:$I,hy2:$N,naive:$I,wg:$I,oc:$I}"
 	if [ "$(live)" = "hy2 " ] && ! printf '%s' "$rdom" | grep -q 'id="install" hidden'; then
 		ok "render: one client missing -> only its card is shown and the block is visible"
 	else bad "render one missing: '$(live)'"; fi
-	rpage "{xray:$N,hy2:$N,naive:$N,wg:$N}"
-	if [ "$(live)" = "xray hy2 naive wg " ]; then ok "render: none installed -> all four cards"; else bad "render none installed: '$(live)'"; fi
-	rpage "{xray:$I,hy2:$I,naive:{installed:false,missing:'dnsproxy',state:'idle',percent:0},wg:$I}"
+	rpage "{xray:$N,hy2:$N,naive:$N,wg:$N,oc:$N}"
+	if [ "$(live)" = "xray hy2 naive wg oc " ]; then ok "render: none installed -> all five cards"; else bad "render none installed: '$(live)'"; fi
+	rpage "{xray:$I,hy2:$I,naive:{installed:false,missing:'dnsproxy',state:'idle',percent:0},wg:$I,oc:$I}"
 	if [ "$(live)" = "naive " ] && printf '%s' "$rdom" | grep -q 'не хватает dnsproxy'; then
 		ok "render: Naive without dnsproxy counts as not installed"
 	else bad "render naive half installed: '$(live)'"; fi
-	rpage "{xray:$I,hy2:{installed:false,state:'error',percent:40,error:'checksum mismatch'},naive:$I,wg:$I}"
+	rpage "{xray:$I,hy2:{installed:false,state:'error',percent:40,error:'checksum mismatch'},naive:$I,wg:$I,oc:$I}"
 	if [ "$(live)" = "hy2 " ] && printf '%s' "$rdom" | grep -q 'Ошибка: checksum mismatch'; then
 		ok "render: a failed install keeps its card with the error"
 	else bad "render error card: '$(live)'"; fi
-	rpage "(function(){var n=0;return function(){n++;return {xray:$I,hy2:{installed:false,state:'running',percent:50,stage:'downloading'},naive:$I,wg:$I}}})()" 5000
+	rpage "(function(){var n=0;return function(){n++;return {xray:$I,hy2:{installed:false,state:'running',percent:50,stage:'downloading'},naive:$I,wg:$I,oc:$I}}})()" 5000
 	if [ "$(live)" = "hy2 " ] && printf '%s' "$rdom" | grep -q '50%'; then
 		ok "render: a running install keeps its card with progress"
 	else bad "render running card: '$(live)'"; fi
-	rpage "(function(){var n=0;return function(){n++;return {xray:$I,hy2:n<3?{installed:false,state:'running',percent:50,stage:'downloading'}:{installed:true,version:'2',state:'done',percent:100,stage:'done'},naive:$I,wg:$I}}})()" 15000
+	rpage "(function(){var n=0;return function(){n++;return {xray:$I,hy2:n<3?{installed:false,state:'running',percent:50,stage:'downloading'}:{installed:true,version:'2',state:'done',percent:100,stage:'done'},naive:$I,wg:$I,oc:$I}}})()" 15000
 	if ! printf '%s' "$rdom" | grep -q 'id="install"'; then
 		ok "render: after the install reaches 100% its card and the empty block disappear"
 	else bad "render running->done: block still there: '$(live)'"; fi
@@ -1437,8 +1440,8 @@ if parts:
 else:
     print("nheights=0"); print("hmin=0"); print("hmax=0"); print("h1=0"); print("hequal=0")
 ')"
-	if [ "$nheights" = 4 ] && [ "$hequal" = 1 ] && [ "$hmin" -ge 200 ] && [ "$hmax" -le 380 ]; then
-		ok "render: four VPN cards have equal compact height (${h1}px at 1024px)"
+	if [ "$nheights" = 5 ] && [ "$hequal" = 1 ] && [ "$hmin" -ge 200 ] && [ "$hmax" -le 380 ]; then
+		ok "render: five VPN cards (OpenConnect included) have equal compact height (${h1}px at 1024px)"
 	else
 		bad "render card heights: '$hs' (n=$nheights equal=$hequal min=$hmin max=$hmax)"
 	fi
@@ -1735,7 +1738,7 @@ if "famok=1" not in meta:
 def expected_size(name):
     if name.startswith("lab-"):
         return "13.5px"
-    if name in ("val-Xray", "val-Naive", "val-Hysteria", "val-WireGuard"):
+    if name in ("val-Xray", "val-Naive", "val-Hysteria", "val-WireGuard", "val-OpenConnect"):
         return "14px"
     return "15px"
 state_n = plain_n = 0
