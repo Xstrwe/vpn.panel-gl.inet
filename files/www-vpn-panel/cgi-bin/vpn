@@ -17,10 +17,10 @@ au_row(){
   I1=""; I6=""; I24=""
   case "$AU_INTERVAL" in 1h) I1=selected ;; 6h) I6=selected ;; *) I24=selected ;; esac
   cat <<BLK
-<div class=au><span>Auto-update</span><label><input type=checkbox name=en value=1 $EN>on</label><label>Interval <select name=int>
-<option value=1h $I1>1 hour</option>
-<option value=6h $I6>6 hours</option>
-<option value=24h $I24>24 hours</option>
+<div class=au><span class=aut>Автообновление</span><label class=sw><input type=checkbox name=en value=1 $EN><i></i><span>вкл</span></label><label class=aiv>Интервал <select name=int>
+<option value=1h $I1>1 час</option>
+<option value=6h $I6>6 часов</option>
+<option value=24h $I24>24 часа</option>
 </select></label></div>
 BLK
 }
@@ -60,16 +60,16 @@ proxy_fields(){
     [ "$(jq -r '.allowInsecure // false' "$F")" = true ] && INS=checked
   fi
   # Saved password: never written into the HTML. An empty field keeps it.
-  PPH="password"
+  PPH="пароль"
   if [ -s "$F" ] && [ "$(jq -r 'if ((.pass // "") != "") then "1" else "0" end' "$F")" = 1 ]; then
-    PPH="•••••••• (saved, leave empty to keep)"
+    PPH="••••••••"
   fi
   cat <<BLK
 <div class=pf>
-<label>Address <input type=text name=addr value="$ADDR" autocomplete=off spellcheck=false></label>
-<label>Port <input type=text name=port value="$PORT" inputmode=numeric autocomplete=off></label>
-<label>Login <input type=text name=user value="$USER" autocomplete=off spellcheck=false></label>
-<label>Password <span class=pw><input type=password name=pass value="" placeholder="$PPH" autocomplete=new-password><button type=button class=pwt aria-label="Show password">show</button></span></label>
+<label>Адрес <input type=text name=addr value="$ADDR" autocomplete=off spellcheck=false></label>
+<label>Порт <input type=text name=port value="$PORT" inputmode=numeric autocomplete=off></label>
+<label>Логин <input type=text name=user value="$USER" autocomplete=off spellcheck=false></label>
+<label>Пароль <span class=pw><input type=password name=pass value="" placeholder="$PPH" title="Если пароль уже сохранён, пустое поле оставит его без изменений" autocomplete=new-password><button type=button class=pwt aria-label="Показать пароль">показать</button></span></label>
 BLK
   if [ "$1" = http ]; then
     TLSX_H=" hidden"; [ -n "$TLS" ] && TLSX_H=
@@ -77,7 +77,7 @@ BLK
 <label class="chk span2"><input type=checkbox name=tls value=1 $TLS> TLS</label>
 <div class="tls-extra span2"$TLSX_H>
 <label>SNI <input type=text name=sni value="$SNI" autocomplete=off spellcheck=false></label>
-<label class=chk><input type=checkbox name=insecure value=1 $INS> do not verify the certificate</label>
+<label class=chk><input type=checkbox name=insecure value=1 $INS> не проверять сертификат</label>
 </div>
 BLK
   fi
@@ -104,30 +104,30 @@ naive_fields(){
   N_HASP=$(nj has_pass)
   [ -n "$N_P" ] || N_P=443
   S1=selected; S2=; [ "$N_S" = quic ] && { S1=; S2=selected; }
-  PPH="password"; [ "$N_HASP" = true ] && PPH="•••••••• (saved, leave empty to keep)"
+  PPH="пароль"; [ "$N_HASP" = true ] && PPH="••••••••"
   ADV_O=; ADV_AX=false; [ "$NV_BAD" = adv ] && { ADV_O=" open"; ADV_AX=true; }
   cat <<BLK
 <div class="pf nv">
-<label>Server <input type=text name=host value="$(printf '%s' "$N_H" | esc)" placeholder="example.com" autocomplete=off spellcheck=false></label>
-<label>Port <input type=text name=port value="$(printf '%s' "$N_P" | esc)" inputmode=numeric autocomplete=off></label>
+<label>Сервер <input type=text name=host value="$(printf '%s' "$N_H" | esc)" placeholder="example.com" autocomplete=off spellcheck=false></label>
+<label>Порт <input type=text name=port value="$(printf '%s' "$N_P" | esc)" inputmode=numeric autocomplete=off></label>
 <div class="advpop$ADV_O">
-<button type=button class=advbtn aria-expanded="$ADV_AX" aria-haspopup=true aria-controls=naive-adv>Advanced</button>
-<div class=advbox id=naive-adv role=group aria-label="Naive advanced settings">
+<button type=button class=advbtn aria-expanded="$ADV_AX" aria-haspopup=true aria-controls=naive-adv>Дополнительно<svg class=i aria-hidden=true><use href=#i-chev /></svg></button>
+<div class=advbox id=naive-adv role=group aria-label="Дополнительные настройки Naive">
 <div class=pf>
-<label>Username <input type=text name=user value="$(printf '%s' "$N_U" | esc)" autocomplete=off spellcheck=false></label>
-<label>Password <span class=pw><input type=password name=pass value="" placeholder="$PPH" autocomplete=new-password><button type=button class=pwt aria-label="Show password">show</button></span></label>
-<label>Scheme <select name=scheme><option value=https $S1>https (HTTP/2)</option><option value=quic $S2>quic (HTTP/3)</option></select></label>
-<label>insecure-concurrency <input type=text name=conc value="$(printf '%s' "$N_C" | esc)" inputmode=numeric placeholder="1 (default)" autocomplete=off></label>
-<label>tunnel-timeout, s <input type=text name=tt value="$(printf '%s' "$N_T" | esc)" inputmode=numeric placeholder="1800 (default)" autocomplete=off></label>
-<label>idle-timeout, s <input type=text name=it value="$(printf '%s' "$N_I" | esc)" inputmode=numeric placeholder="600 (default)" autocomplete=off></label>
-<label class=span2>extra-headers (one per line: Name: value)<textarea name=hdr class=hdr rows=2 spellcheck=false>$(printf '%s' "$N_HD" | esc)</textarea></label>
-<label class=span2>Subscription URL (for auto-update) <input type=text name=sub value="$(printf '%s' "$N_SUB" | esc)" placeholder="https://… (optional)" autocomplete=off spellcheck=false></label>
+<label>Логин <input type=text name=user value="$(printf '%s' "$N_U" | esc)" autocomplete=off spellcheck=false></label>
+<label>Пароль <span class=pw><input type=password name=pass value="" placeholder="$PPH" title="Если пароль уже сохранён, пустое поле оставит его без изменений" autocomplete=new-password><button type=button class=pwt aria-label="Показать пароль">показать</button></span></label>
+<label>Схема <select name=scheme><option value=https $S1>https (HTTP/2)</option><option value=quic $S2>quic (HTTP/3)</option></select></label>
+<label>insecure-concurrency <input type=text name=conc value="$(printf '%s' "$N_C" | esc)" inputmode=numeric placeholder="1 (по умолчанию)" autocomplete=off></label>
+<label>tunnel-timeout, с <input type=text name=tt value="$(printf '%s' "$N_T" | esc)" inputmode=numeric placeholder="1800 (по умолчанию)" autocomplete=off></label>
+<label>idle-timeout, с <input type=text name=it value="$(printf '%s' "$N_I" | esc)" inputmode=numeric placeholder="600 (по умолчанию)" autocomplete=off></label>
+<label class=span2>extra-headers (по одному в строке: Имя: значение)<textarea name=hdr class=hdr rows=2 spellcheck=false>$(printf '%s' "$N_HD" | esc)</textarea></label>
+<label class=span2>Ссылка подписки (для автообновления) <input type=text name=sub value="$(printf '%s' "$N_SUB" | esc)" placeholder="https://… (необязательно)" autocomplete=off spellcheck=false></label>
 </div>
 BLK
   au_row naive
   cat <<BLK
-<p class=hint>Auto-update re-reads the subscription URL and applies the naive+https:// link it returns. Without a subscription URL there is nothing to update.</p>
-<div class=btns><button type=submit name=action value=naiveupdate>Update now</button></div>
+<p class=hint>Автообновление заново читает ссылку подписки и применяет полученную ссылку naive+https://. Без ссылки подписки обновлять нечего.</p>
+<div class=btns><button type=submit name=action value=naiveupdate class=soft>Обновить сейчас</button><button type=button class="soft advclose">Готово</button></div>
 </div>
 </div>
 </div>
@@ -138,18 +138,14 @@ BLK
 # bold, not running = red bold (only for the active protocol's daemon; an idle
 # one is grey and regular, it is meant to be stopped). Then a tiny restart button.
 svc_item(){
-  if [ "$3" = 1 ]; then
-    _st="color:#1a7f37;font-weight:700"
-  elif [ "$3" = 2 ]; then
-    _st="color:#777"
-  else
-    _st="color:#c62828;font-weight:700"
-  fi
+  if [ "$3" = 1 ]; then _st="st st-up"
+  elif [ "$3" = 2 ]; then _st="st st-idle"
+  else _st="st st-down"; fi
   _t=$(printf '%s' "$4" | esc)
-  _d=""; _bt="Restart: $2"
+  _d=""; _bt="Перезапустить: $2"
   if [ "$5" = disabled ]; then _d=" disabled"; _bt="$4"; fi
   _bt=$(printf '%s' "$_bt" | esc)
-  printf '<span class=svc><span style="%s" title="%s">%s</span><form method=post class=svcb><input type=hidden name=action value=restartsvc><input type=hidden name=svc value=%s><button type=submit class=rb%s title="%s" aria-label="Restart %s"><span class=rg>&#8635;</span></button></form></span>' "$_st" "$_t" "$2" "$1" "$_d" "$_bt" "$2"
+  printf '<span class=svc><span class="%s" title="%s">%s</span><form method=post class=svcb><input type=hidden name=action value=restartsvc><input type=hidden name=svc value=%s><button type=submit class=rb%s title="%s" aria-label="Перезапустить %s"><svg class=i aria-hidden=true><use href=#i-redo /></svg></button></form></span>' "$_st" "$_t" "$2" "$1" "$_d" "$_bt" "$2"
 }
 # GET ?ip: the page asks for the egress IP after it has loaded, so a dead tunnel
 # never delays the page itself (one probe, 3 s limit, cached for 60 s).
@@ -185,6 +181,7 @@ if [ "$REQUEST_METHOD" = POST ] && [ "$QUERY_STRING" = install ]; then
 fi
 MSG=""
 A=""
+OFF0=0; { [ -f "$D/tproxy.disabled" ] || ! "$V" svc-running >/dev/null 2>&1; } && OFF0=1
 PF_BAD=""
 NV_BAD=""
 if [ "$REQUEST_METHOD" = POST ]; then
@@ -207,15 +204,15 @@ HINT: USE THE BUTTON NEXT TO A SERVICE NAME";;
       Y=$($V probe youtube 2>/dev/null)
       IPX=$($V probe ip 2>/dev/null)
       set -- $T
-      if [ "$1" = 204 ]; then MSG="Test: connected ✅
-Latency: $(awk "BEGIN{printf \"%d\", $2*1000}") ms
-Egress IP: ${IPX:-?}
-YouTube: $([ "$Y" = 200 ] && echo opens || echo "code $Y")"
-      else MSG="Test: no connection ❌ (code ${1:-no response})"; fi;;
+      if [ "$1" = 204 ]; then MSG="Проверка: соединение есть ✅
+Задержка: $(awk "BEGIN{printf \"%d\", $2*1000}") мс
+Выходной IP: ${IPX:-?}
+YouTube: $([ "$Y" = 200 ] && echo открывается || echo "код $Y")"
+      else MSG="Проверка: соединения нет ❌ (код ${1:-нет ответа})"; fi;;
     speed) PNX=VLESS; grep -q hy2 $D/proto 2>/dev/null && PNX=Hysteria2; grep -q naive $D/proto 2>/dev/null && PNX=Naive; grep -q wg $D/proto 2>/dev/null && PNX=WireGuard; grep -q socks $D/proto 2>/dev/null && PNX=SOCKS5; grep -q http $D/proto 2>/dev/null && PNX=HTTP; R=$($V probe speed 2>/dev/null)
       set -- $R
-      if [ "${2%.*}" -gt 100000 ] 2>/dev/null; then MSG="Speed ($PNX): $(awk "BEGIN{printf \"%.1f\", $1*8/1000000}") Mbit/s (downloaded $(awk "BEGIN{printf \"%.1f\", $2/1048576}") MB)"
-      else MSG="Speed: could not measure ❌"; fi;;
+      if [ "${2%.*}" -gt 100000 ] 2>/dev/null; then MSG="Скорость ($PNX): $(awk "BEGIN{printf \"%.1f\", $1*8/1000000}") Мбит/с (скачано $(awk "BEGIN{printf \"%.1f\", $2/1048576}") МБ)"
+      else MSG="Скорость: не удалось измерить ❌"; fi;;
     proto) MSG=$($V proto "$(fld proto)" 2>&1);;
     naivesave|naiveupdate)
       # Naive card: fields -> key=value file (0600, never on a command line) -> vpn.sh naivesave.
@@ -309,7 +306,23 @@ YouTube: $([ "$Y" = 200 ] && echo opens || echo "code $Y")"
         PF_SNI=$SNI; PF_TLS=$TLS; PF_INS=$INS;;
       esac;;
   esac
-  case "$A" in test|speed|update|naiveupdate) ;; *) case "$MSG" in *ERROR*) ;; *) MSG="Done";; esac;; esac
+  case "$A" in
+    test|speed|update|naiveupdate) ;;
+    save|hy2save|wgsave|naivesave|sockssave|httpsave)
+      # "Подключить": while the VPN is off the settings are only saved and the protocol chosen;
+      # while it is on, "Подключено" only after traffic really passes through the server.
+      case "$MSG" in *ERROR*) ;; *)
+        if [ "$OFF0" = 1 ]; then MSG="Сначала запустите службу"
+        else
+          rm -f "${VLESS_HEALTH_CACHE:-/tmp/aurora-health}"
+          case "$($V health 2>/dev/null)" in
+            ok) MSG="Подключено";;
+            *) MSG="ERROR: Настройки применены, но соединения с сервером нет. Проверьте сервер, порт и данные подключения.";;
+          esac
+        fi;;
+      esac;;
+    *) case "$MSG" in *ERROR*) ;; *) MSG="Готово";; esac;;
+  esac
 fi
 WHY=""; HOW=""
 if [ "$A" = restartsvc ]; then
@@ -372,18 +385,18 @@ SRVP=$(printf '%s' "$SRVP" | tr -cd '0-9,-' | head -c 40)
 # All services behind the VPN cards, always listed. Xray = xray-client, Naive =
 # naive-client, Hysteria = hysteria-client, WireGuard = wireguard-client (kernel
 # interface wg-aurora; running means the interface is up).
-if [ "${S_inst_xray:-0}" != 1 ]; then T_X="not installed"
-elif [ "$S_running" = 1 ]; then T_X="running"
-else T_X="not running"; fi
-if [ "${S_inst_naive:-0}" != 1 ]; then T_N="not installed"; N_UP=0
-elif [ "${S_naive:-0}" = 1 ]; then T_N="running"; N_UP=1; else T_N="not running"; N_UP=0; fi
-if [ "${S_inst_hysteria:-0}" != 1 ]; then T_H="not installed"; H_UP=0
-elif [ "${S_hysteria:-0}" = 1 ]; then T_H="running"; H_UP=1; else T_H="not running"; H_UP=0; fi
+if [ "${S_inst_xray:-0}" != 1 ]; then T_X="не установлен"
+elif [ "$S_running" = 1 ]; then T_X="работает"
+else T_X="не запущен"; fi
+if [ "${S_inst_naive:-0}" != 1 ]; then T_N="не установлен"; N_UP=0
+elif [ "${S_naive:-0}" = 1 ]; then T_N="работает"; N_UP=1; else T_N="не запущен"; N_UP=0; fi
+if [ "${S_inst_hysteria:-0}" != 1 ]; then T_H="не установлен"; H_UP=0
+elif [ "${S_hysteria:-0}" = 1 ]; then T_H="работает"; H_UP=1; else T_H="не запущен"; H_UP=0; fi
 W_UP=0; W_DIS=disabled
-if [ "${S_inst_wireguard:-0}" != 1 ]; then T_W="not installed (press Install WireGuard)"
-elif [ "${S_wg_conf:-0}" != 1 ]; then T_W="config not saved"
-elif [ "${S_wireguard:-0}" = 1 ]; then T_W="running"; W_UP=1; W_DIS=
-else T_W="not running"; W_DIS=; fi
+if [ "${S_inst_wireguard:-0}" != 1 ]; then T_W="не установлен (нажмите «Установить WireGuard»)"
+elif [ "${S_wg_conf:-0}" != 1 ]; then T_W="конфиг не сохранён"
+elif [ "${S_wireguard:-0}" = 1 ]; then T_W="работает"; W_UP=1; W_DIS=
+else T_W="не запущен"; W_DIS=; fi
 # A daemon that is not running and is not the active protocol's is idle on purpose: grey, not red.
 case "$S_proto" in vless|socks|http) A_X=1;; *) A_X=0;; esac
 [ "$S_proto" = naive ] && A_N=1 || A_N=0
@@ -399,24 +412,24 @@ X_OK=0; [ "${S_inst_xray:-0}" = 1 ] && X_OK=1
 N_OK=0; [ "${S_inst_naive:-0}" = 1 ] && N_OK=1
 H_OK=0; [ "${S_inst_hysteria:-0}" = 1 ] && H_OK=1
 W_OK=0; [ "${S_inst_wireguard:-0}" = 1 ] && [ "${S_wg_conf:-0}" = 1 ] && W_OK=1
-[ "$(idle_state "$X_UP" x "$A_X" "$X_OK")" = 2 ] && { X_UP=2; T_X="stopped: not the active protocol"; }
-[ "$(idle_state "$N_UP" x "$A_N" "$N_OK")" = 2 ] && { N_UP=2; T_N="stopped: not the active protocol"; }
-[ "$(idle_state "$H_UP" x "$A_H" "$H_OK")" = 2 ] && { H_UP=2; T_H="stopped: not the active protocol"; }
-[ "$(idle_state "$W_UP" x "$A_W" "$W_OK")" = 2 ] && { W_UP=2; T_W="stopped: not the active protocol"; }
+[ "$(idle_state "$X_UP" x "$A_X" "$X_OK")" = 2 ] && { X_UP=2; T_X="остановлен: не активный протокол"; }
+[ "$(idle_state "$N_UP" x "$A_N" "$N_OK")" = 2 ] && { N_UP=2; T_N="остановлен: не активный протокол"; }
+[ "$(idle_state "$H_UP" x "$A_H" "$H_OK")" = 2 ] && { H_UP=2; T_H="остановлен: не активный протокол"; }
+[ "$(idle_state "$W_UP" x "$A_W" "$W_OK")" = 2 ] && { W_UP=2; T_W="остановлен: не активный протокол"; }
 SVC="$(svc_item xray Xray "$X_UP" "$T_X") / $(svc_item naive Naive "$N_UP" "$T_N") / $(svc_item hysteria Hysteria "$H_UP" "$T_H") / $(svc_item wireguard WireGuard "$W_UP" "$T_W" "$W_DIS")"
 # Transparent mode is green only when the active protocol really passes traffic (the same check
 # the Test button uses). Steering on but not passing traffic is a red ERROR with a banner.
 case "$S_proto" in socks|http) PNH=XRAY;; *) PNH=$(printf '%s' "$PN" | tr a-z A-Z);; esac
 case "$HEALTH" in
-  ok) ST="ENABLED"; SC="#1a7f37";;
+  ok) ST="Включено"; SK=ok;;
   down)
-    ST="ERROR"; SC="#c62828"
+    ST="Ошибка"; SK=err
     if [ -z "$WHY" ]; then
       WHY="TRANSPARENT MODE IS ON BUT $PNH IS NOT RUNNING, SO THE NETWORK HAS NO INTERNET"
       HOW="PRESS THE RESTART BUTTON NEXT TO THE SERVICE, OR APPLY THE CONNECTION AGAIN. IF IT STOPS AGAIN, CHECK THE LINK AND THE LOG (LOGREAD)"
     fi;;
   broken)
-    ST="ERROR"; SC="#c62828"
+    ST="Ошибка"; SK=err
     if [ -z "$WHY" ]; then
       WHY="$PNH IS RUNNING BUT NO TRAFFIC PASSES THROUGH THE SERVER, SO THE NETWORK HAS NO INTERNET"
       case "$S_proto" in
@@ -426,167 +439,272 @@ case "$HEALTH" in
         *) HOW="CHECK THE SERVER ADDRESS, PORT AND KEYS IN THE LINK, AND THAT THE SERVER IS UP. THEN PRESS THE RESTART BUTTON NEXT TO XRAY";;
       esac
     fi;;
-  *) ST="DISABLED (direct internet)"; SC="#c62828";;
+  *) ST="Выключено · прямой интернет"; SK=off;;
 esac
 [ "$S_mode" = all ] && { M1=""; M2=selected; } || { M1=selected; M2=""; }
 SOCKS_CARD_H=" hidden"; SOCKS_BTN_H=
 HTTP_CARD_H=" hidden"; HTTP_BTN_H=
 if [ -s "$D/socks.json" ] || [ "$PF_BAD" = socks ]; then SOCKS_CARD_H=; SOCKS_BTN_H=hidden; fi
 if [ -s "$D/http.json" ] || [ "$PF_BAD" = http ]; then HTTP_CARD_H=; HTTP_BTN_H=hidden; fi
+MC1=checked; MC2=; [ "$S_mode" = all ] && { MC1=; MC2=checked; }
+MK=ok; case "$MSG" in *ERROR*|*❌*) MK=err;; esac
+badge(){ [ "$S_proto" = "$1" ] && printf '<span class=badge>Активен</span>'; return 0; }
+actc(){ [ "$S_proto" = "$1" ] && printf ' act'; return 0; }
 echo "Content-Type: text/html; charset=utf-8"
 echo "Cache-Control: no-store"
 echo
 cat <<HTML
-<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>vpn.panel-gl.inet</title><style>
-body{font-family:-apple-system,"Segoe UI",Roboto,sans-serif;font-size:14px;font-weight:400;line-height:1.4;max-width:1040px;margin:20px auto;padding:0 14px;background:#f4f5f7;color:#222}
-.au,.hint,.http-udp,.msg,.itxt,.ipct,.svcs,td{font-family:inherit;font-size:inherit;font-style:inherit}
-input,select,textarea,button{font-family:-apple-system,"Segoe UI",Roboto,sans-serif;font-size:14px;font-weight:400;font-style:normal;letter-spacing:normal}
-input,select,textarea{color:#222}
-.c{background:#fff;border-radius:12px;padding:16px 18px;margin:14px 0;box-shadow:0 1px 4px #0002}
-button{box-sizing:border-box;display:inline-flex;align-items:center;justify-content:center;border:0;border-radius:8px;color:#fff;background:#1565c0;padding:6px 12px;font-family:-apple-system,"Segoe UI",Roboto,sans-serif;font-size:14px;font-weight:400;font-style:normal;letter-spacing:normal;line-height:1.25;height:30px;min-height:30px;cursor:pointer}
+<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#9fcdf5">
+<title>VPN-панель · GL-BE6500</title><style>
+:root{--ink:#0d2236;--ink2:#2b4157;--mut:#4d667e;--az:#1768cf;--azd:#0f55b0;--line:rgba(38,104,170,.18);--ok:#0b7a3f;--okbg:#d6f3e2;--err:#b3261e;--errbg:#fde5e2;--idle:#566c84;--idlebg:#e6eef6;--ease:cubic-bezier(.23,1,.32,1)}
+*{box-sizing:border-box}
+html{-webkit-text-size-adjust:100%;background:#cfe6fa}
+body{margin:0 auto;max-width:1080px;min-height:100vh;padding:20px 14px 56px;font:15px/1.5 -apple-system,BlinkMacSystemFont,"SF Pro Display","Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;color:var(--ink);-webkit-font-smoothing:antialiased}
+body:before{content:"";position:fixed;inset:0;z-index:-1;background:radial-gradient(820px 380px at 10% -4%,rgba(255,255,255,.95),rgba(255,255,255,0) 70%),radial-gradient(640px 320px at 96% 6%,rgba(255,255,255,.7),rgba(255,255,255,0) 70%),radial-gradient(760px 460px at 84% 104%,rgba(255,255,255,.6),rgba(255,255,255,0) 70%),linear-gradient(180deg,#9fcdf5 0%,#c3e0fa 32%,#e1f0fd 66%,#f2f9ff 100%)}
 [hidden]{display:none!important}
-.big{width:100%}
-textarea{display:block;width:100%;box-sizing:border-box;resize:none;overflow:auto;border:1px solid #ccc;border-radius:6px;font-family:-apple-system,"Segoe UI",Roboto,sans-serif;font-size:14px;font-weight:400;font-style:normal;letter-spacing:normal;color:#222;line-height:18px;padding:0 8px;height:38px;min-height:38px;max-height:38px;word-break:break-all;field-sizing:fixed;white-space:pre-wrap}
-select{font-family:-apple-system,"Segoe UI",Roboto,sans-serif;font-size:14px;font-weight:400;font-style:normal;letter-spacing:normal;color:#222;padding:6px 8px;height:30px;box-sizing:border-box;border:1px solid #ccc;border-radius:6px;background:#fff}
-.msg{padding:10px;border-radius:8px;background:#fff3cd;white-space:pre-wrap}
-td{padding:3px 8px 3px 0}
-#status table{border-collapse:collapse;border-spacing:0;background:transparent;border:0}
-#status tr,#status td{background:transparent;border:0;outline:0}
-#status td{vertical-align:middle}
-#status,#status table,#status td,#status .svcs,#status .svc,#status .svc>span{font-weight:400;font-style:normal}
-#status .modef{background:transparent}
-#status select{background:#fff}
-#status .modef select,#status .modef button{height:22px;min-height:22px;padding-top:0;padding-bottom:0;line-height:20px;box-sizing:border-box}
-#status tr.moderow td{padding-top:13px;padding-bottom:8px}
-#status .svc>span,#status button.rb{vertical-align:middle}
-.banner{padding:12px 14px;border-radius:8px;background:#fff;border:1px solid #f3c1c1;margin:0 0 14px}
-.banner .why{color:#c62828;font-weight:700;text-transform:uppercase;white-space:pre-wrap}
-.banner .how{color:#1a7f37;font-weight:700;text-transform:uppercase;white-space:pre-wrap;margin-top:8px}
-.modef{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:2px 0}
-.svcs{line-height:1.45}
-.svc{white-space:nowrap}
-.svcb{display:inline;margin:0}
-button.rb{display:inline-flex;align-items:center;justify-content:center;box-sizing:border-box;width:16px;height:16px;min-width:16px;min-height:0;padding:0;margin:0 .1em 0 .3em;border-radius:3px;font-size:11px;line-height:1;text-align:center;vertical-align:middle;background:#1565c0;color:#fff;font-family:inherit;overflow:hidden}
-button.rb:disabled{opacity:.35;cursor:not-allowed}
-button.rb .rg{font-size:11px;line-height:1}
-.sec{margin:18px 0 8px}
-.sec>h3,.isec>h3{margin:0 0 10px;font-size:18px}
-.grid{display:grid;grid-template-columns:1fr 1fr;gap:14px;align-items:stretch;margin:0}
+svg.i{width:18px;height:18px;flex:none;fill:none;stroke:currentColor;stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round}
+.top{display:flex;align-items:center;gap:14px;margin:4px 2px 20px}
+.logo{display:grid;place-items:center;width:46px;height:46px;border-radius:15px;color:#fff;background:linear-gradient(145deg,#4aa3f5,#1768cf);box-shadow:0 1px 0 rgba(255,255,255,.5) inset,0 10px 20px -8px rgba(23,104,207,.7)}
+.logo svg.i{width:24px;height:24px}
+.top h1{margin:0;font-size:21px;line-height:1.2;font-weight:650;letter-spacing:-.01em}
+.top p{margin:2px 0 0;font-size:13px;color:var(--mut)}
+.c{background:rgba(255,255,255,.66);border:1px solid rgba(255,255,255,.85);border-radius:22px;padding:18px;margin:14px 0;box-shadow:0 1px 0 rgba(255,255,255,.9) inset,0 0 0 1px rgba(60,130,200,.12),0 18px 36px -20px rgba(24,84,150,.45);-webkit-backdrop-filter:blur(18px) saturate(1.5);backdrop-filter:blur(18px) saturate(1.5)}
+@supports not ((backdrop-filter:blur(1px)) or (-webkit-backdrop-filter:blur(1px))){.c{background:rgba(250,253,255,.93)}}
+.chead{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;margin-bottom:6px}
+.chead h2{margin:0;font-size:17px;font-weight:650;letter-spacing:-.005em}
+.pill{position:relative;display:inline-flex;align-items:center;gap:9px;padding:7px 15px 7px 13px;border-radius:999px;font-size:14px;font-weight:650;line-height:1.2}
+.pill:before,.pill:after{content:"";width:9px;height:9px;border-radius:50%;background:currentColor}
+.pill:after{position:absolute;left:13px;top:50%;margin-top:-4.5px;opacity:0}
+.pill.ok{color:var(--ok);background:var(--okbg)}
+.pill.ok:before,.pill.ok:after{background:#18b45b}
+.pill.ok:after{animation:ring 2.6s var(--ease) infinite}
+.pill.err{color:var(--err);background:var(--errbg)}
+.pill.off{color:var(--idle);background:var(--idlebg)}
+@keyframes ring{0%{transform:scale(1);opacity:.55}70%,100%{transform:scale(2.9);opacity:0}}
+.banner{display:flex;gap:12px;padding:14px 16px;margin:0 0 14px;border-radius:18px;background:rgba(255,255,255,.85);border:1px solid rgba(179,38,30,.28);box-shadow:0 14px 28px -18px rgba(179,38,30,.5)}
+.banner>svg.i{width:22px;height:22px;margin-top:1px;color:var(--err)}
+.banner .why{color:var(--err);font-weight:700;font-size:13.5px;letter-spacing:.01em;white-space:pre-wrap}
+.banner .how{color:#0a6a37;font-weight:600;font-size:13px;letter-spacing:.01em;white-space:pre-wrap;margin-top:8px}
+#status table,#status tbody{display:block;width:100%;border:0;border-collapse:collapse}
+#status tr{display:grid;grid-template-columns:minmax(0,1fr);gap:8px;padding:14px 0;border-top:1px solid var(--line)}
+#status tr:first-child{border-top:0;padding-top:10px}
+#status td{display:block;padding:0;min-width:0}
+#status td:first-child{font-size:13.5px;font-weight:500;color:var(--mut)}
+.pchip{display:inline-flex;align-items:center;padding:3px 12px;border-radius:999px;background:rgba(23,104,207,.1);color:var(--azd);font-weight:650}
+#egress{font-variant-numeric:tabular-nums;font-weight:550}
+.modef{display:flex;flex-wrap:wrap;align-items:center;gap:10px;margin:0}
+.seg{display:grid;grid-auto-flow:row;gap:4px;padding:4px;border-radius:15px;background:rgba(36,108,180,.11);width:100%}
+.seg label{position:relative;display:block;cursor:pointer}
+.seg input{position:absolute;inset:0;width:100%;height:100%;margin:0;opacity:0;cursor:pointer}
+.seg span{display:flex;align-items:center;justify-content:center;text-align:center;min-height:44px;padding:0 14px;border-radius:11px;color:var(--ink2);font-weight:500;transition:background-color 200ms var(--ease),color 200ms var(--ease),box-shadow 200ms var(--ease)}
+.seg input:checked+span{background:#fff;color:var(--ink);font-weight:650;box-shadow:0 1px 2px rgba(20,60,110,.2),0 6px 12px -6px rgba(20,60,110,.3)}
+.seg input:focus-visible+span{outline:3px solid rgba(30,123,227,.5);outline-offset:1px}
+.svcs{display:flex;flex-wrap:wrap;gap:8px;font-size:0;line-height:1}
+.svc{display:inline-flex;align-items:center;gap:2px;padding:2px 3px 2px 13px;border-radius:999px;background:rgba(255,255,255,.75);box-shadow:0 0 0 1px rgba(46,112,176,.2) inset;font-size:14px;white-space:nowrap}
+.svcb{display:inline-flex;margin:0}
+.st{display:inline-flex;align-items:center;gap:8px;font-weight:500;color:var(--idle)}
+.st:before{content:"";width:8px;height:8px;border-radius:50%;background:currentColor}
+.st-up{color:var(--ok);font-weight:650}.st-up:before{background:#18b45b}
+.st-down{color:var(--err);font-weight:650}
+.st-idle{color:var(--idle)}.st-idle:before{background:#9db0c4}
+button{display:inline-flex;align-items:center;justify-content:center;gap:8px;height:46px;padding:0 20px;border:0;border-radius:14px;font:inherit;font-weight:600;font-size:15px;line-height:1;color:#fff;cursor:pointer;background-color:#1c74dd;background-image:linear-gradient(180deg,rgba(255,255,255,.2),rgba(255,255,255,0));box-shadow:0 1px 0 rgba(255,255,255,.35) inset,0 8px 16px -8px rgba(23,104,207,.8);transition:transform 160ms var(--ease),background-color 160ms var(--ease),box-shadow 160ms var(--ease),color 160ms var(--ease);-webkit-tap-highlight-color:transparent;touch-action:manipulation}
+button:focus-visible,.sw input:focus-visible+i,a:focus-visible{outline:3px solid rgba(30,123,227,.5);outline-offset:2px}
+button:active{transform:scale(.97)}
+button.soft,button.pwt{color:var(--azd);background-color:rgba(255,255,255,.8);background-image:none;box-shadow:0 0 0 1px rgba(23,104,207,.24) inset,0 1px 2px rgba(20,60,110,.08)}
+button.danger{color:var(--err);background-color:rgba(255,255,255,.8);background-image:none;box-shadow:0 0 0 1px rgba(179,38,30,.3) inset,0 1px 2px rgba(20,60,110,.06)}
+button:disabled{opacity:.42;cursor:not-allowed;transform:none}
+button.rb{width:44px;height:44px;padding:0;border-radius:50%;color:var(--az);background-color:transparent;background-image:none;box-shadow:none}
+button.rb svg.i{transition:transform 300ms var(--ease)}
+.acts{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:16px}
+.acts form{margin:0}.acts button{width:100%}
+.msg{margin:16px 0 0;padding:13px 16px;border-radius:16px;background:rgba(255,255,255,.8);border:1px solid var(--line);border-left:4px solid var(--az);white-space:pre-wrap;word-break:break-word}
+.msg[data-k=ok]{border-left-color:#18b45b;background:rgba(234,250,241,.9)}
+.msg[data-k=err]{border-left-color:var(--err);background:rgba(255,241,240,.92);color:#7d1a14}
+.sec{margin:30px 0 10px}
+.sec>h3,.isec>h3{margin:0 4px 12px;font-size:17px;font-weight:650;letter-spacing:-.005em}
+.sec>h3 small{margin-left:8px;font-size:13px;font-weight:450;color:var(--mut)}
+.grid{display:grid;grid-template-columns:minmax(0,1fr);gap:16px;align-items:stretch}
 .grid .c{margin:0}
-.grid .c form>b{font-size:15px;font-weight:700}
-.vpn>.c{box-sizing:border-box;display:flex;flex-direction:column;height:100%;position:relative;overflow:visible}
-.vpn>.c>form{flex:1 1 auto;display:flex;flex-direction:column;min-height:0;position:relative;overflow:visible}
-.vpn>.c>form>.btns{margin-top:auto;padding-top:12px}
-.vpn .pf.nv{margin-top:8px;gap:6px 10px}
-.vpn .pf.nv label{gap:2px}
-.advpop{position:relative;z-index:8;align-self:start}
-button.advbtn{background:none;color:#1565c0;border:0;padding:0;margin:0;font-size:inherit;font-family:inherit;font-weight:inherit;line-height:1.2;height:auto;min-height:0;display:inline;cursor:pointer}
-button.advbtn:hover,button.advbtn:focus{text-decoration:underline}
-.advbox{display:none;position:absolute;top:calc(100% + 6px);left:0;right:auto;z-index:30;width:min(420px,calc(100vw - 32px));box-sizing:border-box;background:#fff;border:1px solid #d0d5dd;border-radius:10px;box-shadow:0 8px 24px #0003;padding:12px 14px}
-.advbox:before{content:"";position:absolute;left:0;right:0;top:-8px;height:8px}
-.advpop:hover .advbox,.advpop:focus-within .advbox,.advpop.open .advbox{display:block}
-@media(max-width:760px){.grid{grid-template-columns:1fr}}
-.hint{color:#777;margin:10px 0 0}
-.isec{margin:18px 0 8px}
-.instgrid{display:grid;grid-template-columns:repeat(4,1fr);gap:14px;align-items:start}
-.instgrid .c{margin:0;text-align:center}
-.instgrid button.ib{width:100%}
-.instgrid button.ib:disabled{opacity:.5;cursor:not-allowed}
-.ibar{height:10px;border-radius:5px;background:#e3e6ea;overflow:hidden;margin-top:12px}
-.ifill{height:100%;width:0;background:#1565c0;transition:width .4s}
-.ic.ok .ifill{background:#1a7f37}
-.ic.err .ifill{background:#c62828}
-.ipct{margin-top:6px}
-.itxt{color:#555;margin-top:4px;min-height:2.6em;word-break:break-word}
-.ic.ok .itxt{color:#1a7f37}
-.ic.err .itxt{color:#c62828}
-@media(max-width:900px){.instgrid{grid-template-columns:1fr 1fr}}
-@media(max-width:480px){.instgrid{grid-template-columns:1fr}}
-.pf{display:grid;grid-template-columns:1fr 1fr;gap:8px 12px;margin-top:8px}
-.pf label{display:flex;flex-direction:column;gap:4px;font-size:13px;color:#444}
-.pf input[type=text],.pf input[type=password],.pf input[type=number],.pf select{font-family:-apple-system,"Segoe UI",Roboto,sans-serif;font-size:14px;font-weight:400;font-style:normal;letter-spacing:normal;color:#222;padding:6px 8px;border:1px solid #ccc;border-radius:8px;width:100%;box-sizing:border-box;height:30px}
-.pf .chk{flex-direction:row;align-items:center;gap:8px}
+.vpn>.c{display:flex;flex-direction:column;position:relative;overflow:visible}
+.vpn>.c>form{flex:1 1 auto;display:flex;flex-direction:column;min-height:0;position:relative}
+.vpn>.c>form>.btns{margin-top:auto;padding-top:18px}
+.c.act{box-shadow:0 1px 0 rgba(255,255,255,.9) inset,0 0 0 2px rgba(23,104,207,.55),0 18px 36px -20px rgba(24,84,150,.5)}
+.ch{display:flex;align-items:center;gap:12px;margin-bottom:12px}
+.pi{display:grid;place-items:center;flex:none;width:42px;height:42px;border-radius:13px;color:#fff;font-weight:700;font-size:15px;letter-spacing:.01em;background:linear-gradient(145deg,#59b0f7,#1768cf);box-shadow:0 1px 0 rgba(255,255,255,.4) inset}
+.pi-hy{background:linear-gradient(145deg,#7fb6ff,#3f6fdc)}.pi-nv{background:linear-gradient(145deg,#4fd0cf,#128fa8)}.pi-wg{background:linear-gradient(145deg,#8f9cf7,#4a55c9)}.pi-px{background:linear-gradient(145deg,#8fb3d1,#4a6f92)}
+.ct b{display:block;font-size:16px;font-weight:650;line-height:1.25}
+.ct small{display:block;font-size:13px;color:var(--mut)}
+.badge{margin-left:auto;display:inline-flex;align-items:center;gap:7px;padding:4px 12px 4px 10px;border-radius:999px;background:var(--okbg);color:var(--ok);font-size:12.5px;font-weight:650;white-space:nowrap}
+.badge:before{content:"";width:7px;height:7px;border-radius:50%;background:#18b45b}
+input[type=text],input[type=password],select,textarea{display:block;width:100%;height:46px;padding:0 13px;font:inherit;font-size:16px;color:var(--ink);background:rgba(255,255,255,.92);border:1px solid rgba(45,110,175,.3);border-radius:13px;transition:border-color 160ms var(--ease),box-shadow 160ms var(--ease),background-color 160ms var(--ease)}
+input::placeholder,textarea::placeholder{color:#7b90a5}
+input[type=text]:focus,input[type=password]:focus,select:focus,textarea:focus{outline:none;border-color:var(--az);background:#fff;box-shadow:0 0 0 4px rgba(30,123,227,.2)}
+select{appearance:none;-webkit-appearance:none;padding-right:38px;background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%231768cf' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E");background-repeat:no-repeat;background-position:right 12px center;cursor:pointer}
+textarea{height:68px;padding:10px 13px;resize:none;overflow:auto;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:13px;line-height:1.45;word-break:break-all;white-space:pre-wrap}
+.pf textarea.hdr{height:68px}
+.fld{margin-top:2px}
+.pf{display:grid;grid-template-columns:minmax(0,1fr);gap:12px;margin-top:6px}
+.pf label{display:flex;flex-direction:column;gap:6px;font-size:13px;font-weight:500;color:var(--mut)}
+.pf .chk{flex-direction:row;align-items:center;gap:10px;min-height:44px;font-size:14.5px;color:var(--ink2)}
+.pf .chk input{width:20px;height:20px;margin:0;accent-color:var(--az)}
 .pf .span2{grid-column:1/-1}
 .tls-extra{display:contents}
-.tls-extra[hidden]{display:none}
-.http-udp{color:#777;margin:10px 0 0}
-.au{display:flex;flex-wrap:nowrap;align-items:center;gap:0 4px;margin-top:12px;white-space:nowrap}
-.au label,.pf .au label,.vpn .pf.nv .au label{display:inline-flex;flex-direction:row;align-items:center;gap:4px;margin:0;padding:0;font-size:inherit;font-weight:inherit;color:inherit;white-space:nowrap}
-.au input[type=checkbox]{margin:0;padding:0;flex:none;vertical-align:middle}
-.au select{font-family:-apple-system,"Segoe UI",Roboto,sans-serif;font-size:14px;font-weight:400;font-style:normal;letter-spacing:normal;color:#222;padding:4px 8px;height:30px}
-.btns{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}
-.fld{margin-top:6px}
-.pcell{min-width:0}
-button.add{background:#fff;color:#1565c0;border:1px solid #1565c0}
-button.addproxy{margin-top:0}
+.tls-extra[hidden]{display:none!important}
+.pw{display:flex;gap:8px;align-items:center}.pw input{flex:1 1 auto;min-width:0}
+button.pwt{height:46px;padding:0 14px;font-size:13.5px;font-weight:550;border-radius:13px}
+.hint,.http-udp{margin:12px 0 0;font-size:13px;color:var(--mut)}
+.au{display:flex;flex-wrap:wrap;align-items:center;gap:10px 18px;margin-top:16px;padding-top:16px;border-top:1px solid var(--line)}
+.aut{font-weight:600;font-size:14px}
+.sw{position:relative;display:inline-flex;align-items:center;gap:10px;min-height:44px;cursor:pointer;font-size:14px}
+.sw input{position:absolute;opacity:0;width:44px;height:44px;margin:0;cursor:pointer}
+.sw i{position:relative;flex:none;width:44px;height:26px;border-radius:999px;background:#b3c8de;transition:background-color 220ms var(--ease)}
+.sw i:after{content:"";position:absolute;top:3px;left:3px;width:20px;height:20px;border-radius:50%;background:#fff;box-shadow:0 1px 3px rgba(10,40,80,.35);transition:transform 220ms var(--ease)}
+.sw input:checked+i{background:var(--az)}.sw input:checked+i:after{transform:translateX(18px)}
+.pf .au label,.au label{display:inline-flex;flex-direction:row;align-items:center;gap:10px;font-size:14px;font-weight:450;color:var(--ink2)}
+.pf .au label.sw{gap:10px}
+.aiv select{width:auto;height:44px;font-size:15px}
+.btns{display:flex;flex-wrap:wrap;gap:10px;margin-top:16px}
+.btns button{flex:1 1 100%}
+.vpn .pf.nv{margin-top:2px;grid-template-columns:minmax(0,1fr) 104px}
+.advpop{grid-column:1/-1}
+.modef>button{width:100%}
+.btns button{white-space:nowrap}
+.acts button{white-space:normal;line-height:1.2;min-height:46px;height:auto;padding-top:8px;padding-bottom:8px}
+.advpop{position:relative;z-index:8;align-self:end}
+button.advbtn{width:100%;height:46px;padding:0 14px;color:var(--azd);background-color:rgba(23,104,207,.09);background-image:none;box-shadow:none;border-radius:13px}
+button.advbtn svg.i{width:16px;height:16px;transition:transform 220ms var(--ease)}
+button.advbtn[aria-expanded=true] svg.i{transform:rotate(180deg)}
+.advbox{display:none;position:fixed;left:10px;right:10px;bottom:10px;z-index:40;max-height:82vh;overflow:auto;padding:16px;background:#f8fbff;border:1px solid rgba(255,255,255,.9);border-radius:22px;box-shadow:0 0 0 1px rgba(60,130,200,.18),0 30px 60px -12px rgba(12,52,104,.5);-webkit-backdrop-filter:blur(20px);backdrop-filter:blur(20px)}
+.advbox:before{content:"";position:absolute;left:0;right:0;top:-8px;height:8px}
+.advpop.open .advbox{display:block;animation:sheet 260ms var(--ease)}
+.advclose{display:inline-flex}
+@media(hover:hover) and (pointer:fine){.advpop:hover .advbox,.advpop:focus-within .advbox{display:block;animation:sheet 260ms var(--ease)}}
+@keyframes sheet{from{opacity:0;transform:translateY(16px)}to{opacity:1;transform:none}}
+@keyframes pop{from{opacity:0;transform:scale(.96) translateY(-4px)}to{opacity:1;transform:none}}
+.advbox .pf{margin-top:0}
+.vpn>.c.lift,.vpn>.c:has(.advpop:hover),.vpn>.c:has(.advpop:focus-within){z-index:30}
+.add{width:100%;height:56px;color:var(--azd);font-weight:600;background-color:rgba(255,255,255,.45);background-image:none;border:1.5px dashed rgba(23,104,207,.5);box-shadow:none}
 .proxy .c{position:relative}
-button.pxclose{position:absolute;top:8px;right:10px;z-index:2;box-sizing:border-box;width:24px;height:24px;min-width:24px;min-height:0;padding:0;margin:0;border:0;border-radius:4px;background:none;color:#666;font-family:inherit;font-size:18px;font-weight:400;line-height:1;display:inline-flex;align-items:center;justify-content:center;cursor:pointer}
-button.pxclose:hover,button.pxclose:focus{background:#f0f0f0;color:#222}
-.pw{display:flex;gap:6px;align-items:center}.pw input{flex:1 1 auto;min-width:0}
-button.pwt{background:#fff;color:#1565c0;border:1px solid #ccc;border-radius:8px}
-.pf textarea.hdr{height:56px;min-height:56px;max-height:none}
-button.add:hover{background:#e3f2fd}
-.acts{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}
-#status .msg{margin:12px 0 0}
+.proxy .ch{padding-right:36px}
+button.pxclose{position:absolute;top:10px;right:10px;z-index:2;width:44px;height:44px;padding:0;border-radius:50%;color:var(--mut);background-color:transparent;background-image:none;box-shadow:none}
+.isec{margin:30px 0 10px}
+.isec>h3{text-align:center}
+.instgrid{display:grid;grid-template-columns:minmax(0,1fr);gap:14px;align-items:start}
+.instgrid .c{margin:0;text-align:center}
+.instgrid button.ib{width:100%}
+.ibar{height:8px;border-radius:5px;background:rgba(46,112,176,.16);overflow:hidden;margin-top:14px}
+.ifill{height:100%;width:0;border-radius:5px;background:linear-gradient(90deg,#59b0f7,#1768cf);transition:width .45s var(--ease)}
+.ic.ok .ifill{background:#18b45b}.ic.err .ifill{background:var(--err)}
+.ipct{margin-top:8px;font-size:13px;color:var(--mut);font-variant-numeric:tabular-nums}
+.itxt{margin-top:2px;min-height:2.8em;font-size:13.5px;color:var(--mut);word-break:break-word}
+.ic.ok .itxt{color:var(--ok)}.ic.err .itxt{color:var(--err)}
+@media(min-width:640px){
+body{padding:32px 24px 72px;font-size:15px}
+.c{padding:22px 24px}
+.top{margin-bottom:24px}
+#status tr{grid-template-columns:210px minmax(0,1fr);align-items:center;gap:16px}
+.seg{display:inline-grid;grid-auto-flow:column;width:auto}
+.seg span{min-height:38px;padding:0 18px}
+.acts{display:flex;flex-wrap:wrap}.acts button{width:auto}
+button{height:42px;font-size:14.5px}
+button.rb{width:32px;height:32px}
+.svc{padding-left:13px}
+input[type=text],input[type=password],select,textarea{font-size:14.5px;height:42px}
+textarea{height:68px;font-size:13px}.pf textarea.hdr{height:68px}
+button.pwt,button.advbtn{height:42px}
+.aiv select{height:40px;font-size:14px}
+.grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+.pf{grid-template-columns:1fr 1fr}
+.btns button{flex:0 1 auto}
+.modef>button{width:auto}
+.acts button{height:42px;min-height:0;padding-top:0;padding-bottom:0;white-space:nowrap}
+.advbox{position:absolute;top:calc(100% + 10px);left:0;right:auto;bottom:auto;width:min(470px,calc(100vw - 48px));max-height:min(700px,calc(100vh - 56px));overflow:auto;transform-origin:top left}
+.vpn .pf.nv{grid-template-columns:1fr 1fr}
+.advpop{grid-column:auto}
+.advpop:hover .advbox,.advpop:focus-within .advbox,.advpop.open .advbox{animation:pop 200ms var(--ease)}
+.advclose{display:none}
+.instgrid{grid-template-columns:repeat(auto-fit,minmax(240px,300px));justify-content:center}
+button.pxclose{width:36px;height:36px}
+}
+
+@media(hover:hover) and (pointer:fine){
+button:hover{background-color:#2a85ee;transform:translateY(-1px);box-shadow:0 1px 0 rgba(255,255,255,.35) inset,0 12px 20px -8px rgba(23,104,207,.8)}
+button.soft:hover,button.pwt:hover{background-color:#fff;color:var(--az);box-shadow:0 0 0 1px rgba(23,104,207,.4) inset,0 8px 16px -8px rgba(20,60,110,.3)}
+button.danger:hover{background-color:var(--errbg);box-shadow:0 0 0 1px rgba(179,38,30,.5) inset,0 8px 16px -8px rgba(179,38,30,.35)}
+button.rb:hover:not(:disabled){background-color:rgba(23,104,207,.12);transform:none}
+button.rb:hover:not(:disabled) svg.i{transform:rotate(90deg)}
+button.advbtn:hover{background-color:rgba(23,104,207,.16);transform:none;box-shadow:none}
+button.add:hover{background-color:rgba(255,255,255,.8);box-shadow:none;transform:none}
+button.pxclose:hover{background-color:rgba(46,112,176,.12);color:var(--ink);transform:none}
+button:disabled:hover{transform:none}
+.seg label:hover input:not(:checked)+span{background:rgba(255,255,255,.5)}
+}
+button:active,button:active:hover{transform:scale(.97)!important}
+button.rb:active,button.pxclose:active{transform:scale(.9)!important}
+@media(prefers-reduced-motion:reduce){
+*,*:before,*:after{animation-duration:.001ms!important;animation-iteration-count:1!important;transition-duration:.001ms!important}
+.pill.ok:after{display:none}
+button:active,button:active:hover{transform:none!important}
+}
 </style></head><body>
+<header class=top><span class=logo><svg class=i aria-hidden=true><use href=#i-shield /></svg></span><div><h1>VPN-панель</h1><p>vpn.panel-gl.inet</p></div></header>
 HTML
 if [ -n "$WHY" ]; then
-  echo "<div class=banner><div class=why>$(printf '%s' "$WHY" | esc)</div><div class=how>$(printf '%s' "$HOW" | esc)</div></div>"
+  echo "<div class=banner><svg class=i aria-hidden=true><use href=#i-alert /></svg><div><div class=why>$(printf '%s' "$WHY" | esc)</div><div class=how>$(printf '%s' "$HOW" | esc)</div></div></div>"
 fi
-echo '<h2>vpn.panel-gl.inet</h2>'
 cat <<HTML
-<div class=c id=status><table>
-<tr class=moderow><td>Mode:</td><td><form method=post class=modef><input type=hidden name=action value=mode>
-<select name=mode><option value=ru $M1>Everything except Russian sites</option><option value=all $M2>Everything through the tunnel</option></select>
-<button>Apply</button></form></td></tr>
-<tr class=tmrow><td>Transparent mode for the network:</td><td><span style="color:$SC;font-weight:700">$ST</span></td></tr>
-<tr><td>Client:</td><td><div class=svcs>$SVC</div></td></tr>
-<tr><td>Protocol:</td><td>$PN</td></tr>
-<tr><td>Server:</td><td>$HOST</td></tr>
-<tr><td>Egress IP:Port:</td><td id=egress data-port="$SRVP">detecting…</td></tr>
+<div class=c id=status>
+<div class=chead><h2>Состояние сети</h2><span class="pill $SK" title="Прозрачный режим для сети">$ST</span></div>
+<table>
+<tr class=moderow><td>Режим</td><td><form method=post class=modef><input type=hidden name=action value=mode>
+<div class=seg role=radiogroup aria-label="Режим"><label><input type=radio name=mode value=ru $MC1><span>Всё, кроме российских сайтов</span></label><label><input type=radio name=mode value=all $MC2><span>Всё через туннель</span></label></div>
+<button class=soft>Применить</button></form></td></tr>
+<tr><td>Службы</td><td><div class=svcs>$SVC</div></td></tr>
+<tr><td>Протокол</td><td><span class=pchip>$PN</span></td></tr>
+<tr><td>Сервер</td><td>$HOST</td></tr>
+<tr><td>Выходной IP:порт</td><td id=egress data-port="$SRVP">определяется…</td></tr>
 </table>
 <div class=acts>
-<form method=post><input type=hidden name=action value=on><button style="background:#1a7f37">Enable</button></form>
-<form method=post><input type=hidden name=action value=off><button style="background:#c62828">Disable</button></form>
-<form method=post><input type=hidden name=action value=test><button>Test connection</button></form>
-<form method=post><input type=hidden name=action value=speed><button>Speed</button></form>
+<form method=post><input type=hidden name=action value=on><button><svg class=i aria-hidden=true><use href=#i-power /></svg>Включить</button></form>
+<form method=post><input type=hidden name=action value=off><button class=danger><svg class=i aria-hidden=true><use href=#i-stop /></svg>Выключить</button></form>
+<form method=post><input type=hidden name=action value=test><button class=soft><svg class=i aria-hidden=true><use href=#i-pulse /></svg>Проверить соединение</button></form>
+<form method=post><input type=hidden name=action value=speed><button class=soft><svg class=i aria-hidden=true><use href=#i-gauge /></svg>Скорость</button></form>
 </div>
 HTML
-[ -n "$MSG" ] && echo "<div class=msg>$(printf '%s' "$MSG" | esc)</div>"
+[ -n "$MSG" ] && echo "<div data-k=$MK class=msg>$(printf '%s' "$MSG" | esc)</div>"
 echo '</div>'
 cat <<HTML
 <div class=isec id=install hidden>
-<h3 style="text-align:center">Install VPN clients</h3>
+<h3>Установка VPN-клиентов</h3>
 <div class=instgrid>
-<div class="c ic" data-p=xray><button type=button class=ib data-p=xray style="background:#6a1b9a">Install VLESS</button><div class=ibar><div class=ifill></div></div><div class=ipct>&nbsp;</div><div class=itxt>checking&hellip;</div></div>
-<div class="c ic" data-p=hy2><button type=button class=ib data-p=hy2 style="background:#e65100">Install Hysteria 2</button><div class=ibar><div class=ifill></div></div><div class=ipct>&nbsp;</div><div class=itxt>checking&hellip;</div></div>
-<div class="c ic" data-p=naive><button type=button class=ib data-p=naive style="background:#00695c">Install Naive</button><div class=ibar><div class=ifill></div></div><div class=ipct>&nbsp;</div><div class=itxt>checking&hellip;</div></div>
-<div class="c ic" data-p=wg><button type=button class=ib data-p=wg style="background:#283593">Install WireGuard</button><div class=ibar><div class=ifill></div></div><div class=ipct>&nbsp;</div><div class=itxt>checking&hellip;</div></div>
+<div class="c ic" data-p=xray><button type=button class=ib data-p=xray><svg class=i aria-hidden=true><use href=#i-down /></svg>Установить VLESS</button><div class=ibar><div class=ifill></div></div><div class=ipct>&nbsp;</div><div class=itxt>проверяю&hellip;</div></div>
+<div class="c ic" data-p=hy2><button type=button class=ib data-p=hy2><svg class=i aria-hidden=true><use href=#i-down /></svg>Установить Hysteria 2</button><div class=ibar><div class=ifill></div></div><div class=ipct>&nbsp;</div><div class=itxt>проверяю&hellip;</div></div>
+<div class="c ic" data-p=naive><button type=button class=ib data-p=naive><svg class=i aria-hidden=true><use href=#i-down /></svg>Установить Naive</button><div class=ibar><div class=ifill></div></div><div class=ipct>&nbsp;</div><div class=itxt>проверяю&hellip;</div></div>
+<div class="c ic" data-p=wg><button type=button class=ib data-p=wg><svg class=i aria-hidden=true><use href=#i-down /></svg>Установить WireGuard</button><div class=ibar><div class=ifill></div></div><div class=ipct>&nbsp;</div><div class=itxt>проверяю&hellip;</div></div>
 </div>
-<p class=hint style="text-align:center">Each client is the official build from its developer, installed as its own separate program. Install Naive also installs dnsproxy, its DNS helper.</p>
+<p class=hint style="text-align:center">Каждый клиент — официальная сборка от разработчика, ставится отдельной программой. Вместе с Naive ставится и dnsproxy, его DNS-помощник.</p>
 </div>
 <div class=sec>
-<h3>VPN</h3>
+<h3>Протоколы VPN</h3>
 <div class="grid vpn">
-<div class=c><form method=post><input type=hidden name=proto value=vless><b>vless:// link</b>
+<div class="c$(actc vless)"><form method=post><input type=hidden name=proto value=vless><div class=ch><span class=pi>V</span><div class=ct><b>VLESS</b><small>ссылка vless://</small></div>$(badge vless)</div>
 HTML
 link_field link "$LINK"
 au_row vless
 cat <<HTML
-<div class=btns><button type=submit name=action value=save style="background:#6a1b9a">Connect VLESS</button><button type=submit name=action value=update>Update now</button></div></form></div>
-<div class=c><form method=post><input type=hidden name=proto value=naive><b>Naive</b>
+<div class=btns><button type=submit name=action value=save>Подключить VLESS</button><button type=submit name=action value=update class=soft><svg class=i aria-hidden=true><use href=#i-sync /></svg>Обновить сейчас</button></div></form></div>
+<div class="c$(actc naive)"><form method=post><input type=hidden name=proto value=naive><div class=ch><span class="pi pi-nv">N</span><div class=ct><b>Naive</b><small>сервер и учётные данные</small></div>$(badge naive)</div>
 HTML
 naive_fields
 cat <<HTML
-<div class=btns><button type=submit name=action value=naivesave style="background:#00695c">Connect Naive</button></div></form></div>
-<div class=c><form method=post><input type=hidden name=proto value=hy2><b>hysteria2:// link</b>
+<div class=btns><button type=submit name=action value=naivesave>Подключить Naive</button></div></form></div>
+<div class="c$(actc hy2)"><form method=post><input type=hidden name=proto value=hy2><div class=ch><span class="pi pi-hy">H2</span><div class=ct><b>Hysteria 2</b><small>ссылка hysteria2://</small></div>$(badge hy2)</div>
 HTML
 link_field hy2 "$HY2"
 au_row hy2
 cat <<HTML
-<div class=btns><button type=submit name=action value=hy2save style="background:#e65100">Connect Hysteria2</button><button type=submit name=action value=update>Update now</button></div></form></div>
-<div class=c><form method=post><input type=hidden name=proto value=wg><b>WireGuard config (.conf)</b>
+<div class=btns><button type=submit name=action value=hy2save>Подключить Hysteria2</button><button type=submit name=action value=update class=soft><svg class=i aria-hidden=true><use href=#i-sync /></svg>Обновить сейчас</button></div></form></div>
+<div class="c$(actc wg)"><form method=post><input type=hidden name=proto value=wg><div class=ch><span class="pi pi-wg">WG</span><div class=ct><b>WireGuard</b><small>конфиг (.conf)</small></div>$(badge wg)</div>
 HTML
 link_field wg "$WG" "[Interface]
 PrivateKey = ...
@@ -598,47 +716,52 @@ Endpoint = ...
 AllowedIPs = 0.0.0.0/0"
 au_row wg
 cat <<HTML
-<div class=btns><button type=submit name=action value=wgsave style="background:#283593">Connect WireGuard</button><button type=submit name=action value=update>Update now</button></div></form></div>
+<div class=btns><button type=submit name=action value=wgsave>Подключить WireGuard</button><button type=submit name=action value=update class=soft><svg class=i aria-hidden=true><use href=#i-sync /></svg>Обновить сейчас</button></div></form></div>
 </div>
 </div>
 <div class=sec>
-<h3>Proxy</h3>
+<h3>Прокси</h3>
 <div class="grid proxy">
 <div class=pcell>
-<button type=button class="add addproxy" data-card=card-socks $SOCKS_BTN_H>Add SOCKS5</button>
-<div class=c id=card-socks$SOCKS_CARD_H><button type=button class=pxclose data-card=card-socks aria-label="Hide SOCKS5">&times;</button><form method=post><input type=hidden name=proto value=socks><b>SOCKS5</b>
+<button type=button class="add addproxy" data-card=card-socks $SOCKS_BTN_H><svg class=i aria-hidden=true><use href=#i-plus /></svg>Добавить SOCKS5</button>
+<div class="c$(actc socks)" id=card-socks$SOCKS_CARD_H><button type=button class=pxclose data-card=card-socks aria-label="Скрыть SOCKS5"><svg class=i aria-hidden=true><use href=#i-x /></svg></button><form method=post><input type=hidden name=proto value=socks><div class=ch><span class="pi pi-px">S5</span><div class=ct><b>SOCKS5</b><small>прокси-сервер</small></div>$(badge socks)</div>
 HTML
 proxy_fields socks
 cat <<HTML
-<div class=btns><button type=submit name=action value=sockssave style="background:#546e7a">Connect SOCKS5</button></div></form></div>
+<div class=btns><button type=submit name=action value=sockssave>Подключить SOCKS5</button></div></form></div>
 </div>
 <div class=pcell>
-<button type=button class="add addproxy" data-card=card-http $HTTP_BTN_H>Add HTTP</button>
-<div class=c id=card-http$HTTP_CARD_H><button type=button class=pxclose data-card=card-http aria-label="Hide HTTP">&times;</button><form method=post><input type=hidden name=proto value=http><b>HTTP</b>
+<button type=button class="add addproxy" data-card=card-http $HTTP_BTN_H><svg class=i aria-hidden=true><use href=#i-plus /></svg>Добавить HTTP</button>
+<div class="c$(actc http)" id=card-http$HTTP_CARD_H><button type=button class=pxclose data-card=card-http aria-label="Скрыть HTTP"><svg class=i aria-hidden=true><use href=#i-x /></svg></button><form method=post><input type=hidden name=proto value=http><div class=ch><span class="pi pi-px">H</span><div class=ct><b>HTTP</b><small>прокси-сервер</small></div>$(badge http)</div>
 HTML
 proxy_fields http
 cat <<HTML
-<p class=http-udp>UDP over an HTTP proxy is not supported: QUIC is blocked, other UDP goes direct.</p>
-<div class=btns><button type=submit name=action value=httpsave style="background:#0277bd">Connect HTTP</button></div></form></div>
+<p class=http-udp>UDP через HTTP-прокси не поддерживается: QUIC блокируется, остальной UDP идёт напрямую.</p>
+<div class=btns><button type=submit name=action value=httpsave>Подключить HTTP</button></div></form></div>
 </div>
 </div>
 </div>
+<svg width=0 height=0 style="position:absolute" aria-hidden=true focusable=false><defs>
+<symbol id=i-shield viewBox="0 0 24 24"><path d="M12 3l7 3v5.5c0 4.4-3 7.9-7 9.5-4-1.6-7-5.1-7-9.5V6z"/><path d="M9 12l2 2 4-4"/></symbol>
+<symbol id=i-power viewBox="0 0 24 24"><path d="M12 3.5v8"/><path d="M7 6.6a8 8 0 1 0 10 0"/></symbol>
+<symbol id=i-stop viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2.5"/></symbol>
+<symbol id=i-pulse viewBox="0 0 24 24"><path d="M3 12h4l2.5-6 4 12 2.5-6H21"/></symbol>
+<symbol id=i-gauge viewBox="0 0 24 24"><path d="M4.5 17a8 8 0 1 1 15 0"/><path d="M12 15l4-5"/></symbol>
+<symbol id=i-redo viewBox="0 0 24 24"><path d="M20 12a8 8 0 1 1-2.6-5.9"/><path d="M20 4.5V9h-4.5"/></symbol>
+<symbol id=i-sync viewBox="0 0 24 24"><path d="M4 12a8 8 0 0 1 13.7-5.6L20 8.5"/><path d="M20 4v4.5h-4.5"/><path d="M20 12a8 8 0 0 1-13.7 5.6L4 15.5"/><path d="M4 20v-4.5h4.5"/></symbol>
+<symbol id=i-chev viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></symbol>
+<symbol id=i-plus viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+<symbol id=i-x viewBox="0 0 24 24"><path d="M6.5 6.5l11 11M17.5 6.5l-11 11"/></symbol>
+<symbol id=i-down viewBox="0 0 24 24"><path d="M12 4v11"/><path d="M7.5 11l4.5 4.5 4.5-4.5"/><path d="M5 20h14"/></symbol>
+<symbol id=i-alert viewBox="0 0 24 24"><path d="M12 4l9 16H3z"/><path d="M12 10v4.5"/><path d="M12 17.6v.01"/></symbol>
+</defs></svg>
 <script>
 function syncTls(c){var e=c.form&&c.form.querySelector('.tls-extra');if(!e)return;e.hidden=!c.checked}
-function eqCards(){
-  var cards=[].slice.call(document.querySelectorAll('.vpn>.c'));
-  if(!cards.length)return;
-  cards.forEach(function(c){c.style.height='auto'});
-  var h=0;
-  cards.forEach(function(c){if(c.offsetHeight>h)h=c.offsetHeight});
-  cards.forEach(function(c){c.style.height=h+'px'});
-}
 document.querySelectorAll('button.addproxy').forEach(function(b){
   b.addEventListener('click',function(){
     var card=document.getElementById(b.getAttribute('data-card'));
     if(card)card.hidden=false;
     b.hidden=true;
-    eqCards();
   });
 });
 document.querySelectorAll('button.pxclose').forEach(function(b){
@@ -653,14 +776,15 @@ document.querySelectorAll('button.pxclose').forEach(function(b){
 document.querySelectorAll('button.pwt').forEach(function(b){
   b.addEventListener('click',function(){
     var i=b.parentNode.querySelector('input');if(!i)return;
-    var show=i.type==='password';i.type=show?'text':'password';b.textContent=show?'hide':'show';
-    b.setAttribute('aria-label',show?'Hide password':'Show password');
+    var show=i.type==='password';i.type=show?'text':'password';b.textContent=show?'скрыть':'показать';
+    b.setAttribute('aria-label',show?'Скрыть пароль':'Показать пароль');
   });
 });
 document.querySelectorAll('.advpop').forEach(function(p){
   var btn=p.querySelector('.advbtn');if(!btn)return;
   function setOpen(on){
     p.classList.toggle('open',!!on);
+    var cc=p.closest('.c');if(cc)cc.classList.toggle('lift',!!on);
     btn.setAttribute('aria-expanded',on?'true':'false');
   }
   btn.addEventListener('click',function(e){
@@ -669,7 +793,8 @@ document.querySelectorAll('.advpop').forEach(function(p){
     setOpen(next);
     if(!next)btn.blur();
   });
-  p.addEventListener('focusout',function(e){if(!p.contains(e.relatedTarget))setOpen(false)});
+  p.addEventListener('focusout',function(e){if(e.relatedTarget&&!p.contains(e.relatedTarget))setOpen(false)});
+  var cl=p.querySelector('.advclose');if(cl)cl.addEventListener('click',function(){setOpen(false);cl.blur()});
   document.addEventListener('pointerdown',function(e){if(!p.contains(e.target))setOpen(false)});
   document.addEventListener('keydown',function(e){
     if(e.key==='Escape'&&(p.classList.contains('open')||p.contains(document.activeElement))){setOpen(false);btn.blur()}
@@ -678,7 +803,7 @@ document.querySelectorAll('.advpop').forEach(function(p){
 document.querySelectorAll('.pf input[name=tls]').forEach(function(c){c.addEventListener('change',function(){syncTls(c)});syncTls(c)});
 (function(){
   var el=document.getElementById('egress');if(!el)return;
-  function fail(){el.textContent='could not determine'}
+  function fail(){el.textContent='не удалось определить'}
   var ctl=window.AbortController?new AbortController():null;
   var t=setTimeout(function(){if(ctl)ctl.abort()},8000);
   fetch('?ip',{cache:'no-store',signal:ctl?ctl.signal:undefined}).then(function(r){return r.text()}).then(function(x){
@@ -690,20 +815,20 @@ document.querySelectorAll('.pf input[name=tls]').forEach(function(c){c.addEventL
 (function(){
   var cards=[].slice.call(document.querySelectorAll('.ic'));
   if(!cards.length)return;
-  var STG={queued:'starting',checking:'checking the router',resolving:'looking up the latest release',downloading:'downloading',verifying:'verifying the download',unpacking:'unpacking',installing:'installing',restarting:'restarting the running service','pkg-update':'updating package lists','pkg-kernel':'installing the kernel module','pkg-tools':'installing the tools','pkg-ip':'installing ip-full',done:'done'};
+  var STG={queued:'запускаю',checking:'проверяю роутер',resolving:'ищу свежий релиз',downloading:'скачиваю',verifying:'проверяю загрузку',unpacking:'распаковываю',installing:'устанавливаю',restarting:'перезапускаю работающую службу','pkg-update':'обновляю списки пакетов','pkg-kernel':'ставлю модуль ядра','pkg-tools':'ставлю инструменты','pkg-ip':'ставлю ip-full',done:'готово'};
   var timer=null;
   function setBtns(off){cards.forEach(function(c){c.querySelector('button.ib').disabled=off})}
   function show(c,o){
     var f=c.querySelector('.ifill'),pc=c.querySelector('.ipct'),tx=c.querySelector('.itxt');
     var st=o&&o.state||'idle',n=o&&o.percent||0;
     c.className='c ic';
-    if(st==='running'){f.style.width=n+'%';pc.textContent=n+'%';tx.textContent=(STG[o.stage]||o.stage||'working')}
+    if(st==='running'){f.style.width=n+'%';pc.textContent=n+'%';tx.textContent=(STG[o.stage]||o.stage||'работаю')}
     else if(o&&o.installed&&(st==='done'||st==='idle')){
       c.className='c ic ok';f.style.width='100%';pc.textContent='100%';
-      tx.textContent='Installed'+(o.dnsproxy_version?' \u00b7 naive '+(o.version||'?')+' \u00b7 dnsproxy '+o.dnsproxy_version:(o.version?' \u00b7 version '+o.version:''))}
-    else if(o&&o.missing&&st!=='error'){c.className='c ic err';f.style.width='0';pc.textContent='0%';tx.textContent='Not fully installed: '+o.missing+' is missing. Press Install Naive.'}
-    else if(st==='error'){c.className='c ic err';f.style.width=n+'%';pc.textContent=n+'%';tx.textContent='Error: '+(o.error||'installation failed')}
-    else{f.style.width='0';pc.textContent='0%';tx.textContent='Not installed'}
+      tx.textContent='Установлено'+(o.dnsproxy_version?' \u00b7 naive '+(o.version||'?')+' \u00b7 dnsproxy '+o.dnsproxy_version:(o.version?' \u00b7 версия '+o.version:''))}
+    else if(o&&o.missing&&st!=='error'){c.className='c ic err';f.style.width='0';pc.textContent='0%';tx.textContent='Установлено не полностью: не хватает '+o.missing+'. Нажмите «Установить Naive».'}
+    else if(st==='error'){c.className='c ic err';f.style.width=n+'%';pc.textContent=n+'%';tx.textContent='Ошибка: '+(o.error||'установка не удалась')}
+    else{f.style.width='0';pc.textContent='0%';tx.textContent='Не установлено'}
   }
   // The section lists only the clients that are not installed yet. A card stays while its install runs
   // or failed, shows "done" for a moment at 100%, then goes away; with nothing left the section is removed.
@@ -739,13 +864,11 @@ document.querySelectorAll('.pf input[name=tls]').forEach(function(c){c.addEventL
       fetch('?install',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:'client='+p}).then(function(r){return r.text()}).then(function(t){
         if(t.indexOf('ERROR')===0){show(c,{state:'error',percent:0,error:t.replace(/^ERROR:?\s*/,'')});setBtns(false);return}
         poll();
-      }).catch(function(){show(c,{state:'error',percent:0,error:'the panel did not answer'});setBtns(false)});
+      }).catch(function(){show(c,{state:'error',percent:0,error:'панель не ответила'});setBtns(false)});
     });
   });
   poll();
 })();
-eqCards();
-window.addEventListener('resize',eqCards);
 </script>
 </body></html>
 HTML

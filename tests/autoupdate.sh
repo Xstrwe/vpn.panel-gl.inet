@@ -158,7 +158,7 @@ if grep -q 'auurl\|update link\|Empty — update\|>Save<' "$CGI"; then
 else
 	ok "CGI has no auto-update URL field, hint or Save button"
 fi
-if [ "$(grep -c '>Update now<' "$CGI")" = 4 ] && [ "$(grep -c '>Connect ' "$CGI")" = 6 ]; then
+if [ "$(grep -c '>Обновить сейчас<' "$CGI")" = 4 ] && [ "$(grep -c '>Подключить ' "$CGI")" = 6 ]; then
 	ok "CGI has Connect on 6 cards and Update now on the 4 VPN cards"
 else
 	bad "CGI button count"
@@ -166,10 +166,9 @@ fi
 if [ "$(grep -c 'link_field ' "$CGI")" = 3 ] \
    && grep -q 'rows=2' "$CGI" \
    && grep -q 'overflow:auto' "$CGI" \
-   && grep -q 'field-sizing:fixed' "$CGI" \
-   && grep -q 'function eqCards(' "$CGI" \
-   && grep -q '>Add SOCKS5<' "$CGI" \
-   && grep -q '>Add HTTP<' "$CGI" \
+   && grep -q 'textarea{height:68px' "$CGI" \
+   && grep -q 'Добавить SOCKS5</button>' "$CGI" \
+   && grep -q 'Добавить HTTP</button>' "$CGI" \
    && ! grep -q 'function fit(' "$CGI" \
    && ! grep -q 'field-sizing:content' "$CGI" \
    && ! grep -q '>Add<' "$CGI"; then
@@ -177,8 +176,8 @@ if [ "$(grep -c 'link_field ' "$CGI")" = 3 ] \
 else
 	bad "CGI link field / proxy add UI"
 fi
-if grep -q '<h3>VPN</h3>' "$CGI" \
-   && grep -q '<h3>Proxy</h3>' "$CGI" \
+if grep -q '<h3>Протоколы VPN</h3>' "$CGI" \
+   && grep -q '<h3>Прокси</h3>' "$CGI" \
    && [ "$(grep -c 'class=sec' "$CGI")" = 2 ] \
    && grep -q 'class="grid vpn"' "$CGI" \
    && ! grep -q 'class=col' "$CGI" \
@@ -188,22 +187,22 @@ if grep -q '<h3>VPN</h3>' "$CGI" \
    && grep -q '>HTTP<' "$CGI" \
    && ! grep -q 'IPv6 is not proxied.' "$CGI" \
    && ! grep -q 'Local proxies for individual apps' "$CGI" \
-   && grep -q '>Connect SOCKS5<' "$CGI" \
-   && grep -q '>Connect HTTP<' "$CGI" \
+   && grep -q '>Подключить SOCKS5<' "$CGI" \
+   && grep -q '>Подключить HTTP<' "$CGI" \
    && grep -q 'name=addr' "$CGI" \
    && grep -q 'name=port' "$CGI" \
    && grep -q 'name=user' "$CGI" \
    && grep -q 'name=pass' "$CGI" \
-   && grep -q 'do not verify the certificate' "$CGI" \
+   && grep -q 'не проверять сертификат' "$CGI" \
    && grep -q 'name=tls' "$CGI" \
    && grep -q 'name=sni' "$CGI" \
    && grep -q 'sockssave' "$CGI" \
    && grep -q 'httpsave' "$CGI" \
    && grep -q 'proxy_fields' "$CGI" \
-   && grep -q 'Client:' "$CGI" \
+   && grep -q '<td>Службы</td>' "$CGI" \
    && grep -q 'name=action value=restartsvc' "$CGI" \
    && ! grep -q 'Restart service' "$CGI" \
-   && grep -q '>Egress IP:Port:<' "$CGI" \
+   && grep -q '<td>Выходной IP:порт</td>' "$CGI" \
    && grep -q 'class=banner' "$CGI" \
    && ! grep -q 'Egress IP through VLESS' "$CGI" \
    && ! grep -q 'Xray service' "$CGI" \

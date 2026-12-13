@@ -208,6 +208,7 @@ xray_rollback(){ # restore Xray's previous state after a failed start ($1 = prev
 }
 # After protocol $1 became active: stop every other protocol's service.
 stop_others(){
+  [ -n "$SAVE_ONLY" ] && return 0
   case "$1" in vless|socks|http) ;; *) xray_stop;; esac
   for _q in hy2 naive wg; do [ "$_q" = "$1" ] || { nat_stop "$_q"; }; done
 }
@@ -236,6 +237,11 @@ nat_activate(){
   NERR=""
   nat_inst "$1" || { NERR="$NNAME is not installed"; return 1; }
   [ -s "$NCFG" ] || { NERR="no saved $NNAME config"; return 1; }
+  if [ -n "$SAVE_ONLY" ]; then
+    # The VPN is switched off: keep the saved config and the choice; "Включить" starts the chosen protocol.
+    echo "$1" > $D/proto; PROTO=$1
+    return 0
+  fi
   nat_start "$1" 1 || { NERR="$NNAME did not start: $(nat_reason "$1")"; return 1; }
   if ! nat_probe "$1"; then
     NERR="$NNAME started but has no connectivity: check the config and the server"
@@ -339,9 +345,11 @@ gen(){ # $1 linkfile $2 mode $3 proto   (Xray family only: vless, socks, http)
     [ -n "$IP" ] && echo "$IP" > $D/server_ip
     echo "$2" > $D/mode
     echo "$P" > $D/proto
-    xrestart || xray_rollback "$PREVP"
-    xray_enable
-    au_tproxy
+    if [ -z "$SAVE_ONLY" ]; then
+      xrestart || xray_rollback "$PREVP"
+      xray_enable
+      au_tproxy
+    fi
     stop_others "$P"
     echo OK
     return 0
@@ -362,9 +370,11 @@ gen(){ # $1 linkfile $2 mode $3 proto   (Xray family only: vless, socks, http)
   fi
   cp $D/config.json $D/config.prev.json 2>/dev/null
   mv /tmp/vless.json $D/config.json; mv /tmp/vless.link $D/link.txt; echo "$IP" > $D/server_ip; echo "$2" > $D/mode; echo "$P" > $D/proto
-  xrestart || xray_rollback "$PREVP"
-  xray_enable
-  au_tproxy
+  if [ -z "$SAVE_ONLY" ]; then
+    xrestart || xray_rollback "$PREVP"
+    xray_enable
+    au_tproxy
+  fi
   stop_others "$P"
   echo OK
 }
@@ -1147,18 +1157,24 @@ egress_ip(){
   printf '%s\n%s\n' "$key" "$ip" > "$EGRESS_CACHE" 2>/dev/null
   printf '%s\n' "$ip"
 }
+SAVE_ONLY=""
+# The VPN counts as switched off when "Выключить" was pressed, or when the active protocol's service is not running.
+vpn_off(){
+  [ -f "$D/tproxy.disabled" ] && return 0
+  ! nat_running "$PROTO"
+}
 MODE=$(cat $D/mode 2>/dev/null || echo ru)
 case "$1" in
-save) store_vless "$2"; gen $D/link.txt "$MODE" vless;;
-hy2save) native_switch hy2 "$2";;
+save) store_vless "$2"; vpn_off && SAVE_ONLY=1; gen $D/link.txt "$MODE" vless;;
+hy2save) vpn_off && SAVE_ONLY=1; native_switch hy2 "$2";;
 naive-show) naive_show;;
 naivesave)
   [ -x "$NAIVE_BIN" ] || err "Install naive first: /usr/libexec/vpn-panel/install-naive.sh"
-  native_switch naive "$2";;
-wgsave) native_switch wg "$2";;
+  vpn_off && SAVE_ONLY=1; native_switch naive "$2";;
+wgsave) vpn_off && SAVE_ONLY=1; native_switch wg "$2";;
 reload-with) store_proto "$3" "$2"; is_native "$3" && { native_reload "$3" || err "$3 did not come up with the new config"; }; echo OK;;
-sockssave) store_proxy socks "$2"; gen $D/link.txt "$MODE" socks;;
-httpsave) store_proxy http "$2"; gen $D/link.txt "$MODE" http;;
+sockssave) store_proxy socks "$2"; vpn_off && SAVE_ONLY=1; gen $D/link.txt "$MODE" socks;;
+httpsave) store_proxy http "$2"; vpn_off && SAVE_ONLY=1; gen $D/link.txt "$MODE" http;;
 store) store_proto "$2" "$3"; echo OK;;
 mergecfg) merge_proxy_cfg "$2" "$3" "$4" "$5"; echo OK;;
 proto) case "$2" in
@@ -1168,16 +1184,30 @@ proto) case "$2" in
   esac;;
 mode) case "$2" in ru|all) ;; *) err "mode ru|all";; esac
   if is_native "$PROTO"; then native_mode "$PROTO" "$2"; else gen $D/link.txt "$2"; fi;;
+# "Включить" / "Выключить" act on the active protocol only: the other services are not touched.
 on) rm -f $D/tproxy.disabled
   if is_native "$PROTO"; then
-    nat_running "$PROTO" || { nat_start "$PROTO" 1 || err "$(nat_reason "$PROTO")"; }
+    if ! nat_running "$PROTO" || ! nat_listening "$PROTO"; then
+      nat_start "$PROTO" 1 || err "$(nat_reason "$PROTO")"
+    else
+      nat_set "$PROTO"; [ -x "$INITD/$NSVC" ] && "$INITD/$NSVC" enable >/dev/null 2>&1
+    fi
     nat_steer "$PROTO" up || err "could not set up the steering rules"
   else
-    xray_enable; xrestart || err "Xray did not start"
+    xray_enable
+    if pidof xray >/dev/null && xports_up; then au_tproxy; else xrestart || err "Xray did not start"; fi
   fi
   echo OK;;
 off) touch $D/tproxy.disabled
-  if is_native "$PROTO"; then nat_steer "$PROTO" down; else $D/tproxy.sh down; fi
+  if is_native "$PROTO"; then
+    nat_steer "$PROTO" down
+    nat_set "$PROTO"
+    [ -x "$INITD/$NSVC" ] && "$INITD/$NSVC" stop >/dev/null 2>&1
+    [ "$PROTO" = wg ] && { ip rule del oif "$WGIF" lookup 871 2>/dev/null; true; }
+  else
+    $D/tproxy.sh down
+    [ -x "$INITD/xray-client" ] && xstop
+  fi
   echo OK;;
 steer-boot) steer_boot;;
 reactivate) # after an upgrade: rebuild the active native protocol's own config from its saved link and bring it up
@@ -1206,6 +1236,7 @@ recover)
 egress) egress_ip || exit 1;;
 probe) do_probe "$2";;
 health) do_health;;
+svc-running) nat_running "$PROTO";;
 status)
   echo "running=$(pidof xray >/dev/null && echo 1 || echo 0)"
   echo "hysteria=$(pidof hysteria >/dev/null && echo 1 || echo 0)"
