@@ -7,7 +7,7 @@ License: MIT
 Section: net
 Priority: optional
 Architecture: all
-Installed-Size: 199
+Installed-Size: 219
 Maintainer: Xstrwe <https://github.com/Xstrwe>
 Source: https://github.com/Xstrwe/vpn.panel-gl.inet
 Description: vpn.panel-gl.inet: VPN panel for GL.iNet routers on OpenWrt (uhttpd :8088).
@@ -25,6 +25,6 @@ Description: vpn.panel-gl.inet: VPN panel for GL.iNet routers on OpenWrt (uhttpd
  interface oc-aurora, own routing table; it never changes the default route).
  Every protocol is its own service: VLESS = Xray, Hysteria = hysteria, Naive = naive (+ dnsproxy for DNS), WireGuard = kernel interface, OpenConnect = openconnect (tun); only one runs at a time and none goes through another. WireGuard needs kmod-wireguard and wireguard-tools (optional).
 Filename: vpn-panel-gl-inet_1.5.0a5_all.ipk
-Size: 65845
-SHA256sum: 8ec901fe07ce6c202cbdd5fda0ea7091827c15d09074024efdac2842f8d6a7e8
+Size: 72039
+SHA256sum: 8f7d039ec1623d21cfbe9e42a29dbd61df45dec02c8f3d61209a404ca2671d7c
 
