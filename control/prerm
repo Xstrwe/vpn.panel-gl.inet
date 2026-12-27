@@ -10,4 +10,9 @@ if [ "$PKG_UPGRADE" != "1" ] && [ -f /usr/libexec/vpn-panel/autoupdate-lib.sh ];
 	. /usr/libexec/vpn-panel/autoupdate-lib.sh
 	au_cron_remove
 fi
+# Stop the sync poller on uninstall. Leave it for postinst to restart on upgrade.
+if [ "$PKG_UPGRADE" != "1" ] && [ -x /etc/init.d/vpn-sync-client ]; then
+	/etc/init.d/vpn-sync-client stop >/dev/null 2>&1 || true
+	/etc/init.d/vpn-sync-client disable >/dev/null 2>&1 || true
+fi
 exit 0

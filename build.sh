@@ -37,6 +37,7 @@ chmod 755 "$DATA/www-vpn-panel/cgi-bin/vpn" \
           "$DATA/etc/init.d/wireguard-client" \
           "$DATA/etc/init.d/openconnect-client" \
           "$DATA/etc/init.d/aurora-steer" \
+          "$DATA/etc/init.d/vpn-sync-client" \
           "$DATA/usr/libexec/vpn-panel/aurora-split.sh" \
           "$DATA/usr/libexec/vpn-panel/aurora-geoip.sh" \
           "$DATA/usr/libexec/vpn-panel/client-update.sh" \
@@ -44,7 +45,8 @@ chmod 755 "$DATA/www-vpn-panel/cgi-bin/vpn" \
           "$DATA/usr/libexec/vpn-panel/install-client.sh" \
           "$DATA/usr/libexec/vpn-panel/oc-run.sh" \
           "$DATA/usr/libexec/vpn-panel/oc-script.sh" \
-          "$DATA/usr/libexec/vpn-panel/autoupdate-run.sh"
+          "$DATA/usr/libexec/vpn-panel/autoupdate-run.sh" \
+          "$DATA/usr/libexec/vpn-panel/vps-sync.sh"
 
 # Syntax-check shipped shell scripts (POSIX sh).
 for s in \
@@ -57,6 +59,7 @@ for s in \
   "$DATA/etc/init.d/wireguard-client" \
   "$DATA/etc/init.d/openconnect-client" \
   "$DATA/etc/init.d/aurora-steer" \
+  "$DATA/etc/init.d/vpn-sync-client" \
   "$DATA/usr/libexec/vpn-panel/aurora-split.sh" \
   "$DATA/usr/libexec/vpn-panel/aurora-geoip.sh" \
   "$DATA/usr/libexec/vpn-panel/client-update.sh" \
@@ -67,6 +70,7 @@ for s in \
   "$DATA/usr/libexec/vpn-panel/autoupdate-lib.sh" \
   "$DATA/usr/libexec/vpn-panel/install-client.sh" \
   "$DATA/usr/libexec/vpn-panel/install-lib.sh" \
+  "$DATA/usr/libexec/vpn-panel/vps-sync.sh" \
   "$ROOT/control/postinst" "$ROOT/control/prerm" "$ROOT/control/postrm" \
   "$ROOT/build.sh" "$ROOT/tools/vercmp.sh" "$ROOT/tools/mkfeed.sh"
 do
@@ -81,7 +85,8 @@ for f in \
   etc/xray/socks.json etc/xray/http.json \
   etc/xray/server_ip etc/xray/mode etc/xray/proto \
   etc/xray/httpd.conf etc/hysteria/client.yaml \
-  etc/naive/config.json etc/openconnect/config.json etc/openconnect/server_ip
+  etc/naive/config.json etc/openconnect/config.json etc/openconnect/server_ip \
+  etc/panel/vps-sync.conf
 do
   if [ -e "$DATA/$f" ]; then
     echo "ERROR: refusing to ship user-state file $f" >&2
@@ -164,6 +169,8 @@ test -x "$VERIFY/data/etc/init.d/hysteria-client"
 test -x "$VERIFY/data/etc/init.d/naive-client"
 test -x "$VERIFY/data/etc/init.d/wireguard-client"
 test -x "$VERIFY/data/etc/init.d/aurora-steer"
+test -x "$VERIFY/data/etc/init.d/vpn-sync-client"
+test -x "$VERIFY/data/usr/libexec/vpn-panel/vps-sync.sh"
 test -x "$VERIFY/data/usr/libexec/vpn-panel/aurora-split.sh"
 test -x "$VERIFY/data/usr/libexec/vpn-panel/aurora-geoip.sh"
 test -x "$VERIFY/data/usr/libexec/vpn-panel/client-update.sh"
@@ -225,6 +232,9 @@ if [ -x "$ROOT/tests/panel-ui.sh" ]; then
 fi
 if [ -x "$ROOT/tests/openconnect.sh" ]; then
   VPN_PANEL_IN_BUILD=1 "$ROOT/tests/openconnect.sh" || { echo "ERROR: OpenConnect tests failed" >&2; exit 1; }
+fi
+if [ -x "$ROOT/tests/vps-sync.sh" ]; then
+  "$ROOT/tests/vps-sync.sh" || { echo "ERROR: VPS sync tests failed" >&2; exit 1; }
 fi
 
 echo "Built $FEED/$IPK_NAME"

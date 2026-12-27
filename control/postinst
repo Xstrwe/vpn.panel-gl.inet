@@ -94,4 +94,22 @@ if [ -f /usr/libexec/vpn-panel/autoupdate-lib.sh ]; then
 	. /usr/libexec/vpn-panel/autoupdate-lib.sh
 	au_cron_install
 fi
+
+# VPS protocol sync: create a default config only when none exists, then enable
+# the poller. An upgrade never overwrites /etc/panel/vps-sync.conf.
+mkdir -p /etc/panel
+if [ ! -f /etc/panel/vps-sync.conf ]; then
+	umask 077
+	cat > /etc/panel/vps-sync.conf <<'CONF'
+ENABLED=0
+BASE_URL=""
+TOKEN=""
+INTERVAL_SEC=60
+CONF
+	chmod 600 /etc/panel/vps-sync.conf
+fi
+if [ -x /etc/init.d/vpn-sync-client ]; then
+	/etc/init.d/vpn-sync-client enable >/dev/null 2>&1 || true
+	/etc/init.d/vpn-sync-client restart >/dev/null 2>&1 || true
+fi
 exit 0

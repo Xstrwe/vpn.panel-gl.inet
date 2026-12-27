@@ -4,6 +4,12 @@
 
 Install the VPN clients from the panel. Pre-release.
 
+- Optional **VPS protocol sync**: the panel can poll a coordinator (`GET /state`) and
+  switch among Naive, VLESS, Hysteria 2 and OpenConnect when the coordinator epoch
+  advances. Auto-switch stays off until it is configured. The poller never turns the
+  VPN on after «Выключить». The access token is stored in `/etc/panel/vps-sync.conf`
+  (mode 0600) and is never returned by the panel.
+
 - New **OpenConnect** protocol (Cisco AnyConnect / ocserv) as its own service:
   `openconnect-client` runs `openconnect` on the tun interface `oc-aurora` with the panel's
   own vpnc-script (`oc-script.sh`), which only sets the interface address and routing table

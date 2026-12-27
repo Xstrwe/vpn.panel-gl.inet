@@ -10,6 +10,68 @@ esc(){ sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g' -e 's/"/\&quot;/g
 ud(){ printf '%s' "$1" | LC_ALL=C awk 'BEGIN{for(i=1;i<256;i++)h[sprintf("%02X",i)]=sprintf("%c",i)}
   {gsub(/\+/," "); s=$0; r=""; while((p=index(s,"%"))>0){x=toupper(substr(s,p+1,2)); if(x in h){r=r substr(s,1,p-1) h[x]; s=substr(s,p+3)} else {r=r substr(s,1,p); s=substr(s,p+1)}} printf "%s",r s}'; }
 fld(){ printf '%s' "$POST" | tr '&' '\n' | sed -n "s/^$1=//p" | head -1; }
+# VPS coordinator sync: config is 0600 and the raw token is never returned.
+VPS_CONF=${VPS_SYNC_CONF:-/etc/panel/vps-sync.conf}
+VPS_STATUS=${VPS_SYNC_STATUS:-/tmp/vpn-sync-status.json}
+VPS_SH=${VPS_SYNC_SH:-/usr/libexec/vpn-panel/vps-sync.sh}
+VPS_INIT=${VPS_SYNC_INIT:-/etc/init.d/vpn-sync-client}
+vps_unquote(){
+  _v=$1
+  case "$_v" in
+    \"*\") _v=${_v#\"}; _v=${_v%\"};;
+    \'*\') _v=${_v#\'}; _v=${_v%\'};;
+  esac
+  printf '%s' "$_v"
+}
+vps_clamp(){
+  _i=$1
+  case "$_i" in ''|*[!0-9]*) _i=60;; esac
+  [ "$_i" -lt 15 ] && _i=15
+  [ "$_i" -gt 300 ] && _i=300
+  printf '%s' "$_i"
+}
+vps_load(){
+  VPS_EN=0; VPS_URL=; VPS_TOK=; VPS_INT=60
+  [ -f "$VPS_CONF" ] || return 0
+  while IFS= read -r _ln || [ -n "$_ln" ]; do
+    case "$_ln" in
+      ''|\#*) continue;;
+      ENABLED=*) VPS_EN=$(vps_unquote "${_ln#ENABLED=}");;
+      BASE_URL=*) VPS_URL=$(vps_unquote "${_ln#BASE_URL=}");;
+      TOKEN=*) VPS_TOK=$(vps_unquote "${_ln#TOKEN=}");;
+      INTERVAL_SEC=*) VPS_INT=$(vps_unquote "${_ln#INTERVAL_SEC=}");;
+    esac
+  done < "$VPS_CONF"
+  [ "$VPS_EN" = 1 ] || VPS_EN=0
+  VPS_INT=$(vps_clamp "$VPS_INT")
+  VPS_URL=$(printf '%s' "$VPS_URL" | tr -d '\r\n\t ')
+}
+vps_quote(){
+  printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"
+}
+vps_write(){
+  mkdir -p "$(dirname "$VPS_CONF")"
+  umask 077
+  {
+    printf 'ENABLED=%s\n' "$1"
+    printf 'BASE_URL=%s\n' "$(vps_quote "$2")"
+    printf 'TOKEN=%s\n' "$(vps_quote "$3")"
+    printf 'INTERVAL_SEC=%s\n' "$4"
+  } > "$VPS_CONF.tmp"
+  mv "$VPS_CONF.tmp" "$VPS_CONF"
+  chmod 600 "$VPS_CONF"
+}
+vps_status_json(){
+  vps_load
+  _ts=false; [ -n "$VPS_TOK" ] && _ts=true
+  VPS_TOK=
+  _st='{"ok":false,"checked_at":"","active_protocol":"","remote_protocol":"","epoch":null,"reason":"","iat":{"state":"","median_ms":null,"p95_ms":null},"clients":{"router":null,"hidemefi":null},"error":""}'
+  if [ -s "$VPS_STATUS" ] && jq -e . "$VPS_STATUS" >/dev/null 2>&1; then
+    _st=$(jq -c 'del(.token,.TOKEN)' "$VPS_STATUS" 2>/dev/null || printf '%s' "$_st")
+  fi
+  jq -n --argjson en "$VPS_EN" --arg url "$VPS_URL" --argjson ts "$_ts" --argjson iv "$VPS_INT" --argjson st "$_st" \
+    '{enabled:($en==1),base_url:$url,token_set:$ts,interval_sec:$iv} + $st | del(.token,.TOKEN)'
+}
 # $1 proto: the "Auto-update" row (checkbox + interval, one line) inside a card form
 au_row(){
   au_load "$1"
@@ -201,6 +263,53 @@ if [ "$REQUEST_METHOD" != POST ] && [ "$QUERY_STRING" = install-status ]; then
   echo "Cache-Control: no-store"
   echo
   $V install-status 2>/dev/null
+  exit 0
+fi
+if [ "$QUERY_STRING" = vps_sync_status ]; then
+  echo "Content-Type: application/json; charset=utf-8"
+  echo "Cache-Control: no-store"
+  echo
+  vps_status_json
+  exit 0
+fi
+if [ "$REQUEST_METHOD" = POST ] && [ "$QUERY_STRING" = vps_sync_save ]; then
+  POST=$(head -c "${CONTENT_LENGTH:-0}")
+  echo "Content-Type: application/json; charset=utf-8"
+  echo "Cache-Control: no-store"
+  echo
+  vps_load
+  _en=0; [ "$(fld enabled)" = 1 ] && _en=1
+  _url=$(ud "$(fld base_url)" | tr -d '\r\n\t ')
+  _tok=$(ud "$(fld token)" | tr -d '\r\n')
+  _clr=$(fld clear_token)
+  _iv=$(vps_clamp "$(ud "$(fld interval_sec)" | tr -d '\r\n\t ')")
+  case "$_url" in
+    '') ;;
+    https://*) ;;
+    *) jq -n --arg e "Адрес координатора должен начинаться с https://" '{ok:false,error:$e}'; exit 0;;
+  esac
+  if [ "$_clr" = 1 ]; then
+    VPS_TOK=
+  elif [ -z "$_tok" ]; then
+    _tok=$VPS_TOK
+  fi
+  vps_write "$_en" "$_url" "$_tok" "$_iv"
+  _tok=; VPS_TOK=
+  if [ -x "$VPS_INIT" ]; then
+    "$VPS_INIT" enable >/dev/null 2>&1 || true
+    "$VPS_INIT" restart >/dev/null 2>&1 || true
+  fi
+  vps_status_json
+  exit 0
+fi
+if [ "$REQUEST_METHOD" = POST ] && [ "$QUERY_STRING" = vps_sync_check ]; then
+  echo "Content-Type: application/json; charset=utf-8"
+  echo "Cache-Control: no-store"
+  echo
+  if [ -x "$VPS_SH" ]; then
+    "$VPS_SH" poll >/dev/null 2>&1 || true
+  fi
+  vps_status_json
   exit 0
 fi
 if [ "$REQUEST_METHOD" = POST ] && [ "$QUERY_STRING" = install ]; then
@@ -622,6 +731,12 @@ textarea{height:68px;padding:10px 13px;resize:none;overflow:auto;font-family:ui-
 .pw{display:flex;gap:8px;align-items:center}.pw input{flex:1 1 auto;min-width:0}
 button.pwt{height:46px;padding:0 14px;font-size:13.5px;font-weight:550;border-radius:13px}
 .hint,.http-udp{margin:12px 0 0;font-size:13px;color:var(--mut)}
+#vps-sync table,#vps-sync tbody{display:block;width:100%;border:0;border-collapse:collapse}
+#vps-sync tr{display:grid;grid-template-columns:minmax(0,1fr);gap:8px;padding:12px 0;border-top:1px solid var(--line)}
+#vps-sync tr:first-child{border-top:0;padding-top:8px}
+#vps-sync td{display:block;padding:0;min-width:0}
+#vps-sync td:first-child{font-size:13.5px;font-weight:500;color:var(--mut)}
+#vps-sync .pf{margin-top:14px}
 .au{display:flex;flex-wrap:wrap;align-items:center;gap:10px 18px;margin-top:16px;padding-top:16px;border-top:1px solid var(--line)}
 .aut{font-weight:600;font-size:14px}
 .sw{position:relative;display:inline-flex;align-items:center;gap:10px;min-height:44px;cursor:pointer;font-size:14px}
@@ -682,6 +797,7 @@ input[type=text],input[type=password],select,textarea{font-size:14.5px;height:42
 textarea{height:68px;font-size:13px}.pf textarea.hdr{height:68px}
 button.pwt,button.advbtn{height:42px}
 .aiv select{height:40px;font-size:14px}
+#vps-sync tr{grid-template-columns:210px minmax(0,1fr);align-items:center;gap:16px}
 .grid{grid-template-columns:repeat(2,minmax(0,1fr))}
 .grid.vpn{grid-auto-rows:1fr}
 .pf{grid-template-columns:1fr 1fr}
@@ -743,6 +859,48 @@ cat <<HTML
 HTML
 [ -n "$MSG" ] && echo "<div data-k=$MK class=msg>$(printf '%s' "$MSG" | esc)</div>"
 echo '</div>'
+vps_load
+VPS_URL_H=$(printf '%s' "$VPS_URL" | esc)
+VPS_PPH="токен"
+[ -n "$VPS_TOK" ] && VPS_PPH="••••••••"
+VPS_TOK=
+VPS_EN_C=; [ "$VPS_EN" = 1 ] && VPS_EN_C=checked
+VPS_OK="—"; VPS_REM="—"; VPS_EP="—"; VPS_IAT="—"; VPS_CLI="—"; VPS_AT="—"
+if [ -s "$VPS_STATUS" ] && jq -e . "$VPS_STATUS" >/dev/null 2>&1; then
+  VPS_OK=$(jq -r 'if .ok==true then "синхронизировано" elif (.error//"")!="" then .error else "нет данных" end' "$VPS_STATUS" | esc)
+  VPS_REM=$(jq -r '.remote_protocol // empty' "$VPS_STATUS" | esc); [ -n "$VPS_REM" ] || VPS_REM="—"
+  VPS_EP=$(jq -r '.epoch // empty | tostring' "$VPS_STATUS" | esc); [ -n "$VPS_EP" ] || VPS_EP="—"
+  VPS_IAT=$(jq -r '[.iat.state // "—", ((.iat.median_ms // "—")|tostring) + " / " + ((.iat.p95_ms // "—")|tostring) + " мс"] | join(" · ")' "$VPS_STATUS" | esc)
+  VPS_CLI=$(jq -r '"роутер: " + ((.clients.router.protocol // "—")|tostring) + " · Hidemefi: " + ((.clients.hidemefi.protocol // "—")|tostring)' "$VPS_STATUS" | esc)
+  VPS_AT=$(jq -r '.checked_at // empty' "$VPS_STATUS" | esc); [ -n "$VPS_AT" ] || VPS_AT="—"
+fi
+VPS_COORD=$(jq -r 'if .ok==true then "доступен" elif (.error//"")!="" then .error else "нет данных" end' "$VPS_STATUS" 2>/dev/null | esc)
+[ -n "$VPS_COORD" ] || VPS_COORD="нет данных"
+cat <<HTML
+<div class=c id=vps-sync>
+<div class=chead><h2>Синхронизация с VPS</h2></div>
+<label class=sw><input type=checkbox id=vps-en value=1 $VPS_EN_C><i></i><span>Автопереключение по сигналу VPS</span></label>
+<table>
+<tr><td>Состояние координатора</td><td id=vps-coord>$VPS_COORD</td></tr>
+<tr><td>Активный протокол VPS</td><td id=vps-remote>$VPS_REM</td></tr>
+<tr><td>Эпоха</td><td id=vps-epoch>$VPS_EP</td></tr>
+<tr><td>IAT (медиана / p95)</td><td id=vps-iat>$VPS_IAT</td></tr>
+<tr><td>Синхронизация клиентов</td><td id=vps-clients>$VPS_CLI</td></tr>
+<tr><td>Последняя проверка</td><td id=vps-checked>$VPS_AT</td></tr>
+<tr><td>Статус</td><td id=vps-ok>$VPS_OK</td></tr>
+</table>
+<div class=pf>
+<label>Адрес координатора <input type=text id=vps-url value="$VPS_URL_H" placeholder="https://…" autocomplete=off spellcheck=false></label>
+<label>Токен доступа <span class=pw><input type=password id=vps-token value="" placeholder="$VPS_PPH" title="Если токен уже сохранён, пустое поле оставит его без изменений" autocomplete=new-password><button type=button class=pwt aria-label="Показать токен">показать</button></span></label>
+<label>Интервал опроса (сек) <input type=text id=vps-int value="$VPS_INT" inputmode=numeric autocomplete=off></label>
+</div>
+<div class=btns>
+<button type=button id=vps-save>Сохранить</button>
+<button type=button class=soft id=vps-check>Проверить сейчас</button>
+</div>
+<p class=hint id=vps-msg></p>
+</div>
+HTML
 cat <<HTML
 <div class=isec id=install hidden>
 <h3>Установка VPN-клиентов</h3>
@@ -849,6 +1007,51 @@ document.querySelectorAll('button.pxclose').forEach(function(b){
     if(add)add.hidden=false;
   });
 });
+(function(){
+  var box=document.getElementById('vps-sync');if(!box)return;
+  var msg=document.getElementById('vps-msg');
+  function txt(id,v){var el=document.getElementById(id);if(el)el.textContent=v||'—'}
+  function show(j){
+    if(!j)return;
+    var en=document.getElementById('vps-en');if(en)en.checked=!!j.enabled;
+    var url=document.getElementById('vps-url');if(url&&typeof j.base_url==='string')url.value=j.base_url;
+    var iv=document.getElementById('vps-int');if(iv&&j.interval_sec)iv.value=j.interval_sec;
+    var tok=document.getElementById('vps-token');if(tok){tok.value='';tok.placeholder=j.token_set?'••••••••':'токен'}
+    txt('vps-coord',j.ok===true?'доступен':(j.error||'нет данных'));
+    txt('vps-remote',j.remote_protocol);
+    txt('vps-epoch',j.epoch==null?'':String(j.epoch));
+    var iat=j.iat||{};
+    txt('vps-iat',(iat.state||'—')+' · '+(iat.median_ms==null?'—':iat.median_ms)+' / '+(iat.p95_ms==null?'—':iat.p95_ms)+' мс');
+    var c=j.clients||{},r=c.router||{},h=c.hidemefi||{};
+    txt('vps-clients','роутер: '+(r.protocol||'—')+' · Hidemefi: '+(h.protocol||'—'));
+    txt('vps-checked',j.checked_at);
+    txt('vps-ok',j.ok===true?'синхронизировано':(j.error||'нет данных'));
+    if(msg)msg.textContent=j.error&&j.ok!==true?j.error:'';
+  }
+  function parse(r){return r.text().then(function(t){return JSON.parse(t)})}
+  function post(q,body){
+    return fetch('?'+q,{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:body||'',cache:'no-store'}).then(parse);
+  }
+  var save=document.getElementById('vps-save');
+  if(save)save.addEventListener('click',function(){
+    var en=document.getElementById('vps-en');
+    var url=document.getElementById('vps-url');
+    var tok=document.getElementById('vps-token');
+    var iv=document.getElementById('vps-int');
+    var body='enabled='+(en&&en.checked?'1':'0')
+      +'&base_url='+encodeURIComponent(url?url.value:'')
+      +'&token='+encodeURIComponent(tok?tok.value:'')
+      +'&interval_sec='+encodeURIComponent(iv?iv.value:'60');
+    save.disabled=true;
+    post('vps_sync_save',body).then(function(j){save.disabled=false;if(j&&j.error&&j.ok===false&&!j.base_url&&j.token_set===undefined){if(msg)msg.textContent=j.error;return}show(j);if(msg&&j&&j.ok!==false)msg.textContent='Сохранено'}).catch(function(){save.disabled=false;if(msg)msg.textContent='панель не ответила'});
+  });
+  var chk=document.getElementById('vps-check');
+  if(chk)chk.addEventListener('click',function(){
+    chk.disabled=true;if(msg)msg.textContent='проверяю…';
+    post('vps_sync_check').then(function(j){chk.disabled=false;show(j)}).catch(function(){chk.disabled=false;if(msg)msg.textContent='панель не ответила'});
+  });
+  fetch('?vps_sync_status',{cache:'no-store'}).then(parse).then(show).catch(function(){});
+})();
 document.querySelectorAll('button.pwt').forEach(function(b){
   b.addEventListener('click',function(){
     var i=b.parentNode.querySelector('input');if(!i)return;
