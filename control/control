@@ -16,7 +16,8 @@ Description: vpn.panel-gl.inet: VPN panel for GL.iNet routers on OpenWrt (uhttpd
  autoupdate each protocol from its own saved connection link (when it is
  an http(s) subscription URL). This package includes the official aarch64
  builds of Xray-core (/usr/bin/xray plus geoip.dat and geosite.dat),
- Hysteria 2 (/usr/bin/hysteria), NaiveProxy (/usr/bin/naive) and dnsproxy
+ Hysteria 2 (/usr/bin/hysteria) and NaiveProxy (/usr/bin/naive).
+ Naive DNS uses the dnsproxy already installed on the router
  (/usr/sbin/dnsproxy). WireGuard still uses the OpenWrt packages
  kmod-wireguard and wireguard-tools, which stay outside this package
  because the kernel module is tied to the router kernel.

@@ -53,7 +53,7 @@ fi
 # Official aarch64 client binaries are fetched into a gitignored cache and
 # packed at their runtime paths. They are not stored in git.
 "$ROOT/tools/fetch-clients.sh" "$DATA"
-chmod 755 "$DATA/usr/bin/xray" "$DATA/usr/bin/hysteria" "$DATA/usr/bin/naive" "$DATA/usr/sbin/dnsproxy"
+chmod 755 "$DATA/usr/bin/xray" "$DATA/usr/bin/hysteria" "$DATA/usr/bin/naive"
 chmod 644 "$DATA/usr/share/xray/geoip.dat" "$DATA/usr/share/xray/geosite.dat"
 
 # Syntax-check shipped shell scripts (POSIX sh).
@@ -196,7 +196,7 @@ test -f "$VERIFY/data/www-vpn-panel/index.html"
 test -f "$VERIFY/data/etc/xray/gen.uc"
 test -f "$VERIFY/data/etc/xray/hy2.uc"
 # Bundled official aarch64 clients must be present, executable, and ARM aarch64.
-for b in usr/bin/xray usr/bin/hysteria usr/bin/naive usr/sbin/dnsproxy usr/libexec/vpn-panel/cardinal-sync; do
+for b in usr/bin/xray usr/bin/hysteria usr/bin/naive usr/libexec/vpn-panel/cardinal-sync; do
   test -x "$VERIFY/data/$b" || { echo "ERROR: missing executable $b" >&2; exit 1; }
   python3 - "$VERIFY/data/$b" <<'PY' || { echo "ERROR: $b is not an aarch64 ELF binary" >&2; exit 1; }
 import sys
@@ -207,6 +207,10 @@ PY
 done
 test -s "$VERIFY/data/usr/share/xray/geoip.dat"
 test -s "$VERIFY/data/usr/share/xray/geosite.dat"
+if find "$VERIFY/data" -name dnsproxy | grep -q .; then
+  echo "ERROR: dnsproxy must not be packed; the router already provides it" >&2
+  exit 1
+fi
 test -x "$VERIFY/ctrl/postinst"
 test -x "$VERIFY/ctrl/prerm"
 test -x "$VERIFY/ctrl/postrm"

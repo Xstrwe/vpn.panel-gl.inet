@@ -7,7 +7,6 @@
 #   destdir/usr/share/xray/geosite.dat
 #   destdir/usr/bin/hysteria
 #   destdir/usr/bin/naive
-#   destdir/usr/sbin/dnsproxy
 set -eu
 
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
@@ -21,11 +20,9 @@ HY2_TAG=app/v2.14.1
 HY2_ASSET=hysteria-linux-arm64
 NAIVE_TAG=v154.0.8037.49-5
 NAIVE_ASSET=naiveproxy-v154.0.8037.49-5-openwrt-aarch64_cortex-a53-static.tar.xz
-DP_TAG=v0.87.1
-DP_ASSET=dnsproxy-linux-arm64-v0.87.1.tar.gz
 
 CACHE=${CLIENT_CACHE:-$ROOT/build/clients-cache}
-mkdir -p "$CACHE" "$DEST/usr/bin" "$DEST/usr/sbin" "$DEST/usr/share/xray"
+mkdir -p "$CACHE" "$DEST/usr/bin" "$DEST/usr/share/xray"
 
 need() {
 	command -v "$1" >/dev/null 2>&1 || { echo "ERROR: $1 is required to fetch client binaries" >&2; exit 1; }
@@ -118,30 +115,11 @@ elf_aarch64 "$NB" || { echo "ERROR: naive is not an aarch64 ELF binary" >&2; exi
 cp "$NB" "$DEST/usr/bin/naive"
 chmod 755 "$DEST/usr/bin/naive"
 
-# --- dnsproxy ---
-DURL="https://github.com/AdguardTeam/dnsproxy/releases/download/${DP_TAG}/${DP_ASSET}"
-fetch "$DURL" "$CACHE/$DP_ASSET"
-DSHA=$(gh_digest AdguardTeam/dnsproxy "$DP_TAG" "$DP_ASSET")
-if [ -z "$DSHA" ]; then
-	fetch "https://github.com/AdguardTeam/dnsproxy/releases/download/${DP_TAG}/checksums.txt" "$CACHE/dnsproxy-checksums.txt"
-	DSHA=$(awk -v f="$DP_ASSET" '$2==f || $2=="*" f {print $1}' "$CACHE/dnsproxy-checksums.txt" | head -1)
-fi
-sha_ok "$CACHE/$DP_ASSET" "$DSHA" || { echo "ERROR: dnsproxy checksum mismatch" >&2; exit 1; }
-rm -rf "$CACHE/dnsproxy"
-mkdir -p "$CACHE/dnsproxy"
-tar -xzf "$CACHE/$DP_ASSET" -C "$CACHE/dnsproxy"
-DPB=$(find "$CACHE/dnsproxy" -type f -name dnsproxy | head -1)
-[ -n "$DPB" ] && [ -s "$DPB" ] || { echo "ERROR: dnsproxy archive has no dnsproxy binary" >&2; exit 1; }
-elf_aarch64 "$DPB" || { echo "ERROR: dnsproxy is not an aarch64 ELF binary" >&2; exit 1; }
-cp "$DPB" "$DEST/usr/sbin/dnsproxy"
-chmod 755 "$DEST/usr/sbin/dnsproxy"
-
 # Record the verified versions next to the cache, not in git.
 cat > "$CACHE/VERSIONS" <<EOF
 xray $XRAY_TAG $XSHA
 hysteria $HY2_TAG $HSHA
 naive $NAIVE_TAG $NSHA
-dnsproxy $DP_TAG $DSHA
 EOF
 
 echo "Fetched verified aarch64 clients into $DEST"

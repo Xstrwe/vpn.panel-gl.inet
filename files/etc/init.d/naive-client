@@ -13,8 +13,12 @@ start_service() {
 	procd_set_param stdout 0
 	procd_set_param stderr 1
 	procd_close_instance
-	DNSPROXY=$(command -v dnsproxy)
-	[ -n "$DNSPROXY" ] || [ ! -x /usr/sbin/dnsproxy ] || DNSPROXY=/usr/sbin/dnsproxy
+	DNSPROXY=
+	if [ -x /usr/sbin/dnsproxy ]; then
+		DNSPROXY=/usr/sbin/dnsproxy
+	elif [ -x /usr/bin/dnsproxy ]; then
+		DNSPROXY=/usr/bin/dnsproxy
+	fi
 	if [ -n "$DNSPROXY" ]; then
 		procd_open_instance dns
 		procd_set_param command "$DNSPROXY" -l 127.0.0.1 -p 5374 -u tcp://1.1.1.1:53 --cache

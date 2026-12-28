@@ -9,7 +9,7 @@
 #          (the files from the same release; checked against the published .dgst, SHA2-256)
 #   hy2    apernet/hysteria release binary -> /usr/bin/hysteria (checked against hashes.txt)
 #   naive  klzgrad/naiveproxy release via install-naive.sh -> /usr/bin/naive (GitHub asset digest)
-#          AND AdguardTeam/dnsproxy release -> /usr/bin/dnsproxy (the DNS helper of the Naive service,
+#          AND AdguardTeam/dnsproxy release -> /usr/sbin/dnsproxy (the DNS helper of the Naive service,
 #          started by naive-client; checked against the digest GitHub publishes for the asset or
 #          checksums.txt). One progress bar: naive 0-70%, dnsproxy 70-100%. Both binaries are
 #          replaced together after both downloads are verified; Naive counts as installed only
@@ -29,8 +29,16 @@ VSH=${VLESS_AU_VLESS_SH:-/etc/panel/vpn.sh}
 XRAY_BIN=${VLESS_XRAY_BIN:-/usr/bin/xray}
 HYSTERIA_BIN=${VLESS_HYSTERIA_BIN:-/usr/bin/hysteria}
 NAIVE_BIN=${VLESS_NAIVE_BIN:-/usr/bin/naive}
-# naive-client starts the DNS helper as `command -v dnsproxy`; keep that same binary when one exists
-DNSPROXY_BIN=${VLESS_DNSPROXY_BIN:-$(command -v dnsproxy 2>/dev/null || echo /usr/sbin/dnsproxy)}
+# Use the dnsproxy already installed on the router.
+if [ -n "${VLESS_DNSPROXY_BIN:-}" ]; then
+	DNSPROXY_BIN=$VLESS_DNSPROXY_BIN
+elif [ -x /usr/sbin/dnsproxy ]; then
+	DNSPROXY_BIN=/usr/sbin/dnsproxy
+elif [ -x /usr/bin/dnsproxy ]; then
+	DNSPROXY_BIN=/usr/bin/dnsproxy
+else
+	DNSPROXY_BIN=/usr/sbin/dnsproxy
+fi
 WG_BIN=${VLESS_WG_BIN:-/usr/bin/wg}
 OC_BIN=${VLESS_OC_BIN:-/usr/sbin/openconnect}
 XRAY_ASSET=${VLESS_XRAY_ASSET:-/usr/share/xray}
