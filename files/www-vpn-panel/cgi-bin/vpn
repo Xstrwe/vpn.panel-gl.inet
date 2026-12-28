@@ -296,7 +296,7 @@ if [ "$REQUEST_METHOD" = POST ] && [ "$QUERY_STRING" = vps_sync_save ]; then
   case "$_url" in
     '') ;;
     https://*) ;;
-    *) jq -n --arg e "Адрес координатора должен начинаться с https://" '{ok:false,error:$e}'; exit 0;;
+    *) jq -n --arg e "Адрес Кардинала должен начинаться с https://" '{ok:false,error:$e}'; exit 0;;
   esac
   if [ "$_clr" = 1 ]; then
     VPS_TOK=
@@ -929,37 +929,44 @@ HTML
 [ -n "$MSG" ] && echo "<div data-k=$MK class=msg>$(printf '%s' "$MSG" | esc)</div>"
 echo '</div>'
 vps_load
+if [ -n "$VPS_URL" ] && [ -n "$VPS_TOK" ] && [ -x "$VPS_SH" ]; then
+  VPS_SYNC_MAX_TIME=3 VPS_SYNC_CONNECT_TIME=2 "$VPS_SH" peek >/dev/null 2>&1 || true
+fi
 VPS_URL_H=$(printf '%s' "$VPS_URL" | esc)
 VPS_PPH="токен"
 [ -n "$VPS_TOK" ] && VPS_PPH="••••••••"
 VPS_TOK=
 VPS_EN_C=; [ "$VPS_EN" = 1 ] && VPS_EN_C=checked
-VPS_OK="—"; VPS_REM="—"; VPS_EP="—"; VPS_IAT="—"; VPS_CLI="—"; VPS_AT="—"
+VPS_OK="—"; VPS_REM="—"; VPS_EP="—"; VPS_IAT="—"; VPS_AT="—"
 if [ -s "$VPS_STATUS" ] && jq -e . "$VPS_STATUS" >/dev/null 2>&1; then
   VPS_OK=$(jq -r 'if .ok==true then "синхронизировано" elif (.error//"")!="" then .error else "нет данных" end' "$VPS_STATUS" | esc)
   VPS_REM=$(jq -r '.remote_protocol // empty' "$VPS_STATUS" | esc); [ -n "$VPS_REM" ] || VPS_REM="—"
   VPS_EP=$(jq -r '.epoch // empty | tostring' "$VPS_STATUS" | esc); [ -n "$VPS_EP" ] || VPS_EP="—"
-  VPS_IAT=$(jq -r '[.iat.state // "—", ((.iat.median_ms // "—")|tostring) + " / " + ((.iat.p95_ms // "—")|tostring) + " мс"] | join(" · ")' "$VPS_STATUS" | esc)
-  VPS_CLI=$(jq -r '"роутер: " + ((.clients.router.protocol // "—")|tostring) + " · Hidemefi: " + ((.clients.hidemefi.protocol // "—")|tostring)' "$VPS_STATUS" | esc)
+  VPS_IAT=$(jq -r '
+    def n: if .==null or .=="" then "—" else (((.*10)|round)/10|tostring) end;
+    (.last_metrics.status // .iat_status // .iat.state // "—") as $s
+    | (.last_metrics.p50_iat_ms // .iat_p50 // .iat.median_ms) as $a
+    | (.last_metrics.p95_iat_ms // .iat_p95 // .iat.p95_ms) as $b
+    | [$s, (($a|n) + " / " + ($b|n) + " мс")] | join(" · ")
+  ' "$VPS_STATUS" | esc)
   VPS_AT=$(jq -r '.checked_at // empty' "$VPS_STATUS" | esc); [ -n "$VPS_AT" ] || VPS_AT="—"
 fi
 VPS_COORD=$(jq -r 'if .ok==true then "доступен" elif (.error//"")!="" then .error else "нет данных" end' "$VPS_STATUS" 2>/dev/null | esc)
 [ -n "$VPS_COORD" ] || VPS_COORD="нет данных"
 cat <<HTML
 <div class=c id=vps-sync>
-<div class=chead><h2>Синхронизация с VPS</h2></div>
-<label class=sw><input type=checkbox id=vps-en value=1 $VPS_EN_C><i></i><span>Автопереключение по сигналу VPS</span></label>
+<div class=chead><h2>Синхронизация с Кардиналом</h2></div>
+<label class=sw><input type=checkbox id=vps-en value=1 $VPS_EN_C><i></i><span>Автопереключение по сигналу Кардинала</span></label>
 <table>
-<tr><td>Состояние координатора</td><td id=vps-coord>$VPS_COORD</td></tr>
-<tr><td>Активный протокол VPS</td><td id=vps-remote>$VPS_REM</td></tr>
+<tr><td>Состояние Кардинала</td><td id=vps-coord>$VPS_COORD</td></tr>
+<tr><td>Активный протокол Кардинала</td><td id=vps-remote>$VPS_REM</td></tr>
 <tr><td>Эпоха</td><td id=vps-epoch>$VPS_EP</td></tr>
 <tr><td>IAT (медиана / p95)</td><td id=vps-iat>$VPS_IAT</td></tr>
-<tr><td>Синхронизация клиентов</td><td id=vps-clients>$VPS_CLI</td></tr>
 <tr><td>Последняя проверка</td><td id=vps-checked>$VPS_AT</td></tr>
 <tr><td>Статус</td><td id=vps-ok>$VPS_OK</td></tr>
 </table>
 <div class=pf>
-<label>Адрес координатора <input type=text id=vps-url value="$VPS_URL_H" placeholder="https://…" autocomplete=off spellcheck=false></label>
+<label>Адрес Кардинала <input type=text id=vps-url value="$VPS_URL_H" placeholder="https://…" autocomplete=off spellcheck=false></label>
 <label>Токен доступа <span class=pw><input type=password id=vps-token value="" placeholder="$VPS_PPH" title="Если токен уже сохранён, пустое поле оставит его без изменений" autocomplete=new-password><button type=button class=pwt aria-label="Показать токен">показать</button></span></label>
 <label>Интервал опроса (сек) <input type=text id=vps-int value="$VPS_INT" inputmode=numeric autocomplete=off></label>
 </div>
@@ -1089,11 +1096,13 @@ document.querySelectorAll('button.pxclose').forEach(function(b){
     txt('vps-coord',j.ok===true?'доступен':(j.error||'нет данных'));
     txt('vps-remote',j.remote_protocol);
     txt('vps-epoch',j.epoch==null?'':String(j.epoch));
-    var iat=j.iat||{};
-    txt('vps-iat',(iat.state||'—')+' · '+(iat.median_ms==null?'—':iat.median_ms)+' / '+(iat.p95_ms==null?'—':iat.p95_ms)+' мс');
-    var c=j.clients||{},r=c.router||{},h=c.hidemefi||{};
-    txt('vps-clients','роутер: '+(r.protocol||'—')+' · Hidemefi: '+(h.protocol||'—'));
-    txt('vps-checked',j.checked_at);
+    var lm=j.last_metrics||{}, iat=j.iat||{};
+    var st=lm.status||j.iat_status||iat.state||'—';
+    var p50=lm.p50_iat_ms!=null?lm.p50_iat_ms:(j.iat_p50!=null?j.iat_p50:iat.median_ms);
+    var p95=lm.p95_iat_ms!=null?lm.p95_iat_ms:(j.iat_p95!=null?j.iat_p95:iat.p95_ms);
+    function n1(v){if(v==null||v==='')return '—';var x=Math.round(Number(v)*10)/10;return isFinite(x)?String(x):'—'}
+    txt('vps-iat',st+' · '+n1(p50)+' / '+n1(p95)+' мс');
+    txt('vps-checked',lm.checked_at||j.checked_at);
     txt('vps-ok',j.ok===true?'синхронизировано':(j.error||'нет данных'));
     if(msg)msg.textContent=j.error&&j.ok!==true?j.error:'';
   }

@@ -1,6 +1,7 @@
 #!/bin/sh
 # VPS protocol sync client for vpn.panel-gl.inet.
 #   poll    one check: GET /state, maybe switch, POST /ack, write status
+#   peek    one short GET /state for the panel page; no switch and no ACK
 #   daemon  loop poll every INTERVAL_SEC
 #   reset   clear the IP-block flag and failover cycle, then poll
 #
@@ -25,6 +26,8 @@ HYD=${VLESS_HYSTERIA_DIR:-/etc/hysteria}
 NAD=${VLESS_NAIVE_DIR:-/etc/naive}
 OCD=${VLESS_OC_DIR:-/etc/openconnect}
 CURL_BIN=${VPS_SYNC_CURL:-curl}
+CURL_MAX_TIME=${VPS_SYNC_MAX_TIME:-20}
+CURL_CONNECT_TIME=${VPS_SYNC_CONNECT_TIME:-10}
 SERVER_IPF=${VPS_SYNC_SERVER_IP:-$D/server_ip}
 ATTEMPTS_PER_PROTOCOL=${VPS_SYNC_ATTEMPTS:-3}
 ATTEMPT_PAUSE=${VPS_SYNC_ATTEMPT_PAUSE:-1}
@@ -332,7 +335,7 @@ curl_once() {
 	[ -n "${5:-}" ] && _resolve=$5
 	if [ "$1" = POST ]; then
 		if [ -n "$_resolve" ]; then
-			"$CURL_BIN" -fsS --max-time 20 -X POST \
+			"$CURL_BIN" -fsS --connect-timeout "$CURL_CONNECT_TIME" --max-time "$CURL_MAX_TIME" -X POST \
 				--resolve "$_resolve" \
 				-H "Content-Type: application/json" \
 				-H @"$_hf" \
@@ -340,7 +343,7 @@ curl_once() {
 				-o "$4" -w '%{remote_ip}' "$2" > "$_ipf"
 			_rc=$?
 		else
-			"$CURL_BIN" -fsS --max-time 20 -X POST \
+			"$CURL_BIN" -fsS --connect-timeout "$CURL_CONNECT_TIME" --max-time "$CURL_MAX_TIME" -X POST \
 				-H "Content-Type: application/json" \
 				-H @"$_hf" \
 				--data-binary @"$3" \
@@ -349,13 +352,13 @@ curl_once() {
 		fi
 	else
 		if [ -n "$_resolve" ]; then
-			"$CURL_BIN" -fsS --max-time 20 \
+			"$CURL_BIN" -fsS --connect-timeout "$CURL_CONNECT_TIME" --max-time "$CURL_MAX_TIME" \
 				--resolve "$_resolve" \
 				-H @"$_hf" \
 				-o "$4" -w '%{remote_ip}' "$2" > "$_ipf"
 			_rc=$?
 		else
-			"$CURL_BIN" -fsS --max-time 20 \
+			"$CURL_BIN" -fsS --connect-timeout "$CURL_CONNECT_TIME" --max-time "$CURL_MAX_TIME" \
 				-H @"$_hf" \
 				-o "$4" -w '%{remote_ip}' "$2" > "$_ipf"
 			_rc=$?
@@ -384,6 +387,27 @@ curl_auth() {
 
 jqr() {
 	jq -r "$1" "$2" 2>/dev/null
+}
+
+# Read IAT from last_metrics, flat iat_* keys, or the older iat object.
+read_iat() {
+	_rawf=$1
+	_iat=$(jq -r '
+		(.last_metrics.status // .iat_status // .iat.state // empty) | tostring
+	' "$_rawf" 2>/dev/null)
+	_med=$(jq -r '
+		(.last_metrics.p50_iat_ms // .iat_p50 // .iat.median_ms // empty) | tostring
+	' "$_rawf" 2>/dev/null)
+	_p95=$(jq -r '
+		(.last_metrics.p95_iat_ms // .iat_p95 // .iat.p95_ms // empty) | tostring
+	' "$_rawf" 2>/dev/null)
+	_iat_at=$(jq -r '
+		(.last_metrics.checked_at // .iat.checked_at // empty) | tostring
+	' "$_rawf" 2>/dev/null)
+	[ "$_iat" = null ] && _iat=
+	[ "$_med" = null ] && _med=
+	[ "$_p95" = null ] && _p95=
+	[ "$_iat_at" = null ] && _iat_at=
 }
 
 last_epoch() {
@@ -620,9 +644,7 @@ do_poll() {
 	_rem=$(jqr '.active_protocol // empty' "$_raw")
 	_ep=$(jqr '.epoch // empty' "$_raw")
 	_rs=$(jqr '.reason // empty' "$_raw")
-	_iat=$(jqr '.iat.state // empty' "$_raw")
-	_med=$(jqr '.iat.median_ms // empty' "$_raw")
-	_p95=$(jqr '.iat.p95_ms // empty' "$_raw")
+	read_iat "$_raw"
 	_rt=$(jq -c '.clients.router // null' "$_raw" 2>/dev/null || echo null)
 	_hm=$(jq -c '.clients.hidemefi // null' "$_raw" 2>/dev/null || echo null)
 	_coord_blocked=$(jq -r '.ip_blocked // false' "$_raw" 2>/dev/null || echo false)
@@ -746,9 +768,86 @@ with_lock() {
 	return $_rc
 }
 
+do_peek() {
+	# Page-load refresh: read coordinator /state and update epoch/IAT only.
+	# A dead coordinator must not hang the panel, so curl is capped at 3s.
+	CURL_MAX_TIME=${VPS_SYNC_MAX_TIME:-3}
+	CURL_CONNECT_TIME=${VPS_SYNC_CONNECT_TIME:-2}
+	load_conf
+	load_prev_block
+	have_creds || return 1
+	_raw=$LOCK.peek.$$
+	if ! curl_auth GET "$BASE_URL/state" "" "$_raw"; then
+		rm -f "$_raw"
+		return 1
+	fi
+	if ! jq -e . "$_raw" >/dev/null 2>&1; then
+		rm -f "$_raw"
+		return 1
+	fi
+	_rem=$(jqr '.active_protocol // empty' "$_raw")
+	_ep=$(jqr '.epoch // empty' "$_raw")
+	_rs=$(jqr '.reason // empty' "$_raw")
+	read_iat "$_raw"
+	_rt=$(jq -c '.clients.router // null' "$_raw" 2>/dev/null || echo null)
+	_hm=$(jq -c '.clients.hidemefi // null' "$_raw" 2>/dev/null || echo null)
+	rm -f "$_raw"
+	case "$_ep" in
+		''|*[!0-9]*) return 1 ;;
+	esac
+	_act=
+	_ok=true
+	_err=
+	if [ -s "$STATUS" ] && jq -e . "$STATUS" >/dev/null 2>&1; then
+		_act=$(jq -r '.active_protocol // empty' "$STATUS" 2>/dev/null)
+		_ok=$(jq -r 'if .ok==true then "true" else "false" end' "$STATUS" 2>/dev/null)
+		_err=$(jq -r '.error // empty' "$STATUS" 2>/dev/null)
+	fi
+	[ "$_ok" = true ] || _ok=false
+	_when=${_iat_at:-$(now_iso)}
+	_tmp=$STATUS.tmp.$$
+	umask 077
+	jq -n \
+		--argjson ok "$_ok" \
+		--arg checked_at "$_when" \
+		--arg active_protocol "$_act" \
+		--arg remote_protocol "$_rem" \
+		--arg epoch "$_ep" \
+		--arg reason "$_rs" \
+		--arg iat_state "$_iat" \
+		--arg median_ms "$_med" \
+		--arg p95_ms "$_p95" \
+		--argjson router "${_rt:-null}" \
+		--argjson hidemefi "${_hm:-null}" \
+		--arg error "$_err" \
+		--argjson ip_blocked "${IP_BLOCKED:-false}" \
+		--argjson failed_protocols "${FAILED_JSON:-[]}" \
+		'{
+			ok:$ok,
+			checked_at:$checked_at,
+			active_protocol:$active_protocol,
+			remote_protocol:$remote_protocol,
+			epoch:(if $epoch=="" then null else ($epoch|tonumber? // $epoch) end),
+			reason:$reason,
+			iat:{
+				state:$iat_state,
+				median_ms:(if $median_ms=="" then null else ($median_ms|tonumber? // $median_ms) end),
+				p95_ms:(if $p95_ms=="" then null else ($p95_ms|tonumber? // $p95_ms) end)
+			},
+			clients:{router:$router,hidemefi:$hidemefi},
+			error:$error,
+			ip_blocked:$ip_blocked,
+			failed_protocols:$failed_protocols
+		}' > "$_tmp" 2>/dev/null && mv "$_tmp" "$STATUS"
+	rm -f "$_tmp"
+}
+
 case "${1:-}" in
 	poll)
 		with_lock do_poll manual
+		;;
+	peek)
+		do_peek
 		;;
 	reset)
 		with_lock do_reset
@@ -764,7 +863,7 @@ case "${1:-}" in
 		done
 		;;
 	*)
-		echo "usage: $0 poll|daemon|reset" >&2
+		echo "usage: $0 poll|peek|daemon|reset" >&2
 		exit 1
 		;;
 esac

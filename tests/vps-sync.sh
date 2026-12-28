@@ -315,15 +315,86 @@ fi
 html=$(env REQUEST_METHOD=GET VLESS_PANEL_DIR="$D" VLESS_SH="$TMP/vpn.sh" \
   VPS_SYNC_CONF="$CONF" VPS_SYNC_STATUS="$STATUS" \
   VLESS_AU_LIB="$ROOT/files/usr/libexec/vpn-panel/autoupdate-lib.sh" "$CGI")
-if printf '%s\n' "$html" | grep -q 'Синхронизация с VPS' \
-   && printf '%s\n' "$html" | grep -q 'Автопереключение по сигналу VPS' \
+if printf '%s\n' "$html" | grep -q 'Синхронизация с Кардиналом' \
+   && printf '%s\n' "$html" | grep -q 'Автопереключение по сигналу Кардинала' \
+   && printf '%s\n' "$html" | grep -q 'Состояние Кардинала' \
+   && printf '%s\n' "$html" | grep -q 'Активный протокол Кардинала' \
+   && printf '%s\n' "$html" | grep -q 'Адрес Кардинала' \
+   && ! printf '%s\n' "$html" | grep -q 'Синхронизация с VPS' \
+   && ! printf '%s\n' "$html" | grep -q 'сигналу VPS' \
    && printf '%s\n' "$html" | grep -q 'Проверить сейчас' \
    && printf '%s\n' "$html" | grep -q 'Выключить' \
    && printf '%s\n' "$html" | grep -q 'Включить' \
+   && ! printf '%s\n' "$html" | grep -q 'Синхронизация клиентов' \
+   && ! printf '%s\n' "$html" | grep -q 'id=vps-clients' \
+   && ! printf '%s\n' "$html" | grep -q 'vps_sync_live' \
+   && ! printf '%s\n' "$html" | grep -q 'setInterval' \
    && ! printf '%s\n' "$html" | grep -q "$SECRET"; then
-  ok "panel page shows the VPS sync section and does not print the token"
+  ok "panel page shows the Cardinal sync section and does not print the token"
 else
   bad "panel html missing sync section or leaked token"
+fi
+
+# Live coordinator last_metrics must render as epoch + formatted IAT.
+cat > "$CONF" <<EOF
+ENABLED=1
+BASE_URL="http://127.0.0.1:$PORT"
+TOKEN="$TOKEN"
+INTERVAL_SEC=60
+EOF
+chmod 600 "$CONF"
+python3 - "$STATEF" <<'PY'
+import json,sys
+p=sys.argv[1]
+j=json.load(open(p))
+j.pop("iat", None)
+j["epoch"]=4
+j["active_protocol"]="vless"
+j["last_metrics"]={
+  "status":"ok",
+  "p50_iat_ms":3.29,
+  "p95_iat_ms":320.447,
+  "checked_at":"2026-12-28T05:06:57Z"
+}
+json.dump(j, open(p,"w"))
+PY
+"$SYNC" poll >/dev/null 2>&1
+htmlm=$(env REQUEST_METHOD=GET VLESS_PANEL_DIR="$D" VLESS_SH="$TMP/vpn.sh" \
+  VPS_SYNC_CONF="$CONF" VPS_SYNC_STATUS="$STATUS" VPS_SYNC_SH="$SYNC" \
+  VLESS_AU_LIB="$ROOT/files/usr/libexec/vpn-panel/autoupdate-lib.sh" "$CGI")
+if [ "$(jq -r .epoch "$STATUS")" = 4 ] \
+   && [ "$(jq -r .iat.state "$STATUS")" = ok ] \
+   && [ "$(jq -r .iat.median_ms "$STATUS")" = 3.29 ] \
+   && [ "$(jq -r .iat.p95_ms "$STATUS")" = 320.447 ] \
+   && printf '%s\n' "$htmlm" | grep -q 'id=vps-epoch>4<' \
+   && printf '%s\n' "$htmlm" | grep -q 'ok · 3.3 / 320.4 мс'; then
+  ok "last_metrics from /state render as epoch 4 and ok · 3.3 / 320.4 мс"
+else
+  bad "last_metrics render: st=$(cat "$STATUS") html=$(printf '%s\n' "$htmlm" | grep -E 'vps-epoch|vps-iat')"
+fi
+
+# Page load peeks /state once and refreshes epoch/IAT without a protocol switch.
+printf '%s\n' '{"ok":true,"checked_at":"2026-12-28T04:00:00Z","active_protocol":"vless","remote_protocol":"vless","epoch":1,"reason":"","iat":{"state":"","median_ms":null,"p95_ms":null},"clients":{"router":null,"hidemefi":null},"error":"","ip_blocked":false,"failed_protocols":[]}' > "$STATUS"
+python3 - "$STATEF" <<'PY'
+import json,sys
+p=sys.argv[1]
+j=json.load(open(p))
+j["epoch"]=5
+j["last_metrics"]["p50_iat_ms"]=4.04
+j["last_metrics"]["p95_iat_ms"]=11.16
+json.dump(j, open(p,"w"))
+PY
+: > "$TMP/vpn.log"
+htmlp=$(env REQUEST_METHOD=GET VLESS_PANEL_DIR="$D" VLESS_SH="$TMP/vpn.sh" \
+  VPS_SYNC_CONF="$CONF" VPS_SYNC_STATUS="$STATUS" VPS_SYNC_SH="$SYNC" \
+  VLESS_AU_LIB="$ROOT/files/usr/libexec/vpn-panel/autoupdate-lib.sh" "$CGI")
+if [ "$(jq -r .epoch "$STATUS")" = 5 ] \
+   && printf '%s\n' "$htmlp" | grep -q 'id=vps-epoch>5<' \
+   && printf '%s\n' "$htmlp" | grep -q 'ok · 4 / 11.2 мс' \
+   && ! grep -q '^proto ' "$TMP/vpn.log"; then
+  ok "panel page load peeks coordinator /state and refreshes epoch and IAT"
+else
+  bad "page peek: st=$(cat "$STATUS") html=$(printf '%s\n' "$htmlp" | grep -E 'vps-epoch|vps-iat') log=$(tr '\n' ';' < "$TMP/vpn.log")"
 fi
 
 # --- curl exit 6 falls back to --resolve using RESOLVE_IP ---
