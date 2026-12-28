@@ -4,6 +4,11 @@
 
 Install the VPN clients from the panel. Pre-release.
 
+- The package now ships the official aarch64 builds of Xray-core, Hysteria 2,
+  NaiveProxy and dnsproxy. `build.sh` downloads those releases, checks the
+  publisher checksums, and packs the binaries at their runtime paths. WireGuard
+  kernel packages and OpenConnect stay on the OpenWrt feed.
+
 - Optional **Кардинал protocol sync**: the panel keeps a Cardinal v2 session
   (in-tunnel `127.0.0.1:17892` through SOCKS `127.0.0.1:10808`, with TLS 1.3
   fallback to port `8443`) and switches among Naive, VLESS, Hysteria 2 and

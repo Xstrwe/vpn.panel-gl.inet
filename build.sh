@@ -50,6 +50,11 @@ chmod 755 "$DATA/www-vpn-panel/cgi-bin/vpn" \
 if [ -f "$DATA/usr/libexec/vpn-panel/cardinal-sync" ]; then
   chmod 755 "$DATA/usr/libexec/vpn-panel/cardinal-sync"
 fi
+# Official aarch64 client binaries are fetched into a gitignored cache and
+# packed at their runtime paths. They are not stored in git.
+"$ROOT/tools/fetch-clients.sh" "$DATA"
+chmod 755 "$DATA/usr/bin/xray" "$DATA/usr/bin/hysteria" "$DATA/usr/bin/naive" "$DATA/usr/sbin/dnsproxy"
+chmod 644 "$DATA/usr/share/xray/geoip.dat" "$DATA/usr/share/xray/geosite.dat"
 
 # Syntax-check shipped shell scripts (POSIX sh).
 for s in \
@@ -75,7 +80,7 @@ for s in \
   "$DATA/usr/libexec/vpn-panel/install-lib.sh" \
   "$DATA/usr/libexec/vpn-panel/vps-sync.sh" \
   "$ROOT/control/postinst" "$ROOT/control/prerm" "$ROOT/control/postrm" \
-  "$ROOT/build.sh" "$ROOT/tools/vercmp.sh" "$ROOT/tools/mkfeed.sh"
+  "$ROOT/build.sh" "$ROOT/tools/vercmp.sh" "$ROOT/tools/mkfeed.sh" "$ROOT/tools/fetch-clients.sh"
 do
   sh -n "$s" || { echo "ERROR: sh -n failed for $s" >&2; exit 1; }
 done
@@ -190,11 +195,18 @@ fi
 test -f "$VERIFY/data/www-vpn-panel/index.html"
 test -f "$VERIFY/data/etc/xray/gen.uc"
 test -f "$VERIFY/data/etc/xray/hy2.uc"
-# The naive binary must never be inside the package.
-if find "$VERIFY/data" -type f -name naive | grep -q .; then
-  echo "ERROR: refusing to ship a naive binary in the package" >&2
-  exit 1
-fi
+# Bundled official aarch64 clients must be present, executable, and ARM aarch64.
+for b in usr/bin/xray usr/bin/hysteria usr/bin/naive usr/sbin/dnsproxy usr/libexec/vpn-panel/cardinal-sync; do
+  test -x "$VERIFY/data/$b" || { echo "ERROR: missing executable $b" >&2; exit 1; }
+  python3 - "$VERIFY/data/$b" <<'PY' || { echo "ERROR: $b is not an aarch64 ELF binary" >&2; exit 1; }
+import sys
+b=open(sys.argv[1],"rb").read(20)
+ok=len(b)>=20 and b[:4]==b"\x7fELF" and b[4]==2 and b[5]==1 and b[18]==183 and b[19]==0
+sys.exit(0 if ok else 1)
+PY
+done
+test -s "$VERIFY/data/usr/share/xray/geoip.dat"
+test -s "$VERIFY/data/usr/share/xray/geosite.dat"
 test -x "$VERIFY/ctrl/postinst"
 test -x "$VERIFY/ctrl/prerm"
 test -x "$VERIFY/ctrl/postrm"

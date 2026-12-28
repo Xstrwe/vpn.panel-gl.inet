@@ -7,7 +7,7 @@ License: MIT
 Section: net
 Priority: optional
 Architecture: all
-Installed-Size: 219
+Installed-Size: 91904
 Maintainer: Xstrwe <https://github.com/Xstrwe>
 Source: https://github.com/Xstrwe/vpn.panel-gl.inet
 Description: vpn.panel-gl.inet: VPN panel for GL.iNet routers on OpenWrt (uhttpd :8088).
@@ -15,16 +15,18 @@ Description: vpn.panel-gl.inet: VPN panel for GL.iNet routers on OpenWrt (uhttpd
  hysteria2:// links, Naive server/login fields (official NaiveProxy
  config.json) and a WireGuard .conf, and
  autoupdate each protocol from its own saved connection link (when it is
- an http(s) subscription URL). The clients are not in the package:
- the Install VLESS, Install Hysteria 2, Install Naive and Install WireGuard
- buttons on the page install the official build of each one (nothing is
- downloaded when the package is installed).
+ an http(s) subscription URL). This package includes the official aarch64
+ builds of Xray-core (/usr/bin/xray plus geoip.dat and geosite.dat),
+ Hysteria 2 (/usr/bin/hysteria), NaiveProxy (/usr/bin/naive) and dnsproxy
+ (/usr/sbin/dnsproxy). WireGuard still uses the OpenWrt packages
+ kmod-wireguard and wireguard-tools, which stay outside this package
+ because the kernel module is tied to the router kernel.
  OpenConnect (Cisco AnyConnect / ocserv) is the openconnect package from
  the OpenWrt feed: it is a dependency, so installing this package installs
  and wires the OpenConnect client too (service openconnect-client, tun
  interface oc-aurora, own routing table; it never changes the default route).
  Every protocol is its own service: VLESS = Xray, Hysteria = hysteria, Naive = naive (+ dnsproxy for DNS), WireGuard = kernel interface, OpenConnect = openconnect (tun); only one runs at a time and none goes through another. WireGuard needs kmod-wireguard and wireguard-tools (optional).
 Filename: vpn-panel-gl-inet_1.5.0a5_all.ipk
-Size: 72039
-SHA256sum: 8f7d039ec1623d21cfbe9e42a29dbd61df45dec02c8f3d61209a404ca2671d7c
+Size: 34728247
+SHA256sum: c9546986a471f96792c99dd41a4db577ee7016f1ac3a9b36c1a27fd9d5ad815d
 

@@ -254,7 +254,14 @@ fn write_status(
     wait_seconds: u16,
     via: &str,
 ) {
-    let (blocked, _) = load_prev(cfg);
+    let (prev_blocked, _) = load_prev(cfg);
+    // A successful state check with a healthy local protocol clears the warning.
+    // A failed check keeps the previous ip_blocked value.
+    let blocked = if ok && error.is_empty() && health_ok(cfg) {
+        false
+    } else {
+        prev_blocked
+    };
     let epoch_json = epoch
         .map(|e| e.to_string())
         .unwrap_or_else(|| "null".into());
@@ -750,5 +757,82 @@ pub fn daemon() -> i32 {
         }
         thread::sleep(Duration::from_millis(200));
         let _ = Instant::now();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Mutex;
+
+    static ENV_LOCK: Mutex<()> = Mutex::new(());
+
+    #[test]
+    fn healthy_success_clears_ip_blocked() {
+        let _guard = ENV_LOCK.lock().unwrap();
+        let dir = std::env::temp_dir().join(format!("cardinal-block-{}", std::process::id()));
+        let _ = fs::create_dir_all(&dir);
+        let status = dir.join("status.json");
+        let health = dir.join("health.sh");
+        fs::write(
+            &status,
+            "{\"ok\":false,\"ip_blocked\":true,\"failed_protocols\":[\"vless\"]}\n",
+        )
+        .unwrap();
+        fs::write(&health, "#!/bin/sh\nexit 0\n").unwrap();
+        let mut perms = fs::metadata(&health).unwrap().permissions();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            perms.set_mode(0o755);
+        }
+        fs::set_permissions(&health, perms).unwrap();
+        std::env::set_var("VPS_SYNC_STATUS", &status);
+        std::env::set_var("VPS_SYNC_HEALTH", &health);
+        std::env::set_var("VPS_SYNC_CONF", dir.join("missing.conf"));
+        let cfg = Config::load();
+        write_status(
+            &cfg,
+            true,
+            "",
+            "vless",
+            "vless",
+            Some(4),
+            "idle",
+            "",
+            60,
+            "tunnel",
+        );
+        let text = fs::read_to_string(&status).unwrap();
+        assert!(text.contains("\"ok\":true"), "{text}");
+        assert!(text.contains("\"ip_blocked\":false"), "{text}");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn failed_check_keeps_ip_blocked() {
+        let _guard = ENV_LOCK.lock().unwrap();
+        let dir = std::env::temp_dir().join(format!("cardinal-block-keep-{}", std::process::id()));
+        let _ = fs::create_dir_all(&dir);
+        let status = dir.join("status.json");
+        fs::write(&status, "{\"ok\":false,\"ip_blocked\":true}\n").unwrap();
+        std::env::set_var("VPS_SYNC_STATUS", &status);
+        std::env::set_var("VPS_SYNC_CONF", dir.join("missing.conf"));
+        let cfg = Config::load();
+        write_status(
+            &cfg,
+            false,
+            "could not fetch Cardinal state",
+            "vless",
+            "",
+            None,
+            "",
+            "",
+            0,
+            "",
+        );
+        let text = fs::read_to_string(&status).unwrap();
+        assert!(text.contains("\"ip_blocked\":true"), "{text}");
+        let _ = fs::remove_dir_all(&dir);
     }
 }

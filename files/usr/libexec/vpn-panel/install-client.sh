@@ -30,7 +30,7 @@ XRAY_BIN=${VLESS_XRAY_BIN:-/usr/bin/xray}
 HYSTERIA_BIN=${VLESS_HYSTERIA_BIN:-/usr/bin/hysteria}
 NAIVE_BIN=${VLESS_NAIVE_BIN:-/usr/bin/naive}
 # naive-client starts the DNS helper as `command -v dnsproxy`; keep that same binary when one exists
-DNSPROXY_BIN=${VLESS_DNSPROXY_BIN:-$(command -v dnsproxy 2>/dev/null || echo /usr/bin/dnsproxy)}
+DNSPROXY_BIN=${VLESS_DNSPROXY_BIN:-$(command -v dnsproxy 2>/dev/null || echo /usr/sbin/dnsproxy)}
 WG_BIN=${VLESS_WG_BIN:-/usr/bin/wg}
 OC_BIN=${VLESS_OC_BIN:-/usr/sbin/openconnect}
 XRAY_ASSET=${VLESS_XRAY_ASSET:-/usr/share/xray}
