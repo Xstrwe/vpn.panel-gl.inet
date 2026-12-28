@@ -78,6 +78,17 @@ rm -rf /www-aurora /usr/libexec/aurora-panel
 
 /etc/init.d/uhttpd restart >/dev/null 2>&1 || true
 
+# An upgrade replaces the bundled client binaries while a running process still
+# executes the old deleted file. Restart only a client that is already running.
+restart_running_client() { # init-script process
+	if pidof "$2" >/dev/null 2>&1 && [ -x "/etc/init.d/$1" ]; then
+		"/etc/init.d/$1" restart >/dev/null 2>&1 || echo "WARNING: could not restart $1 after the package upgrade."
+	fi
+}
+restart_running_client xray-client xray
+restart_running_client hysteria-client hysteria
+restart_running_client naive-client naive
+
 # Upgrade from versions where WireGuard / Hysteria / Naive went through Xray: the
 # active protocol is brought up again as its own service (own steering rules), and
 # the boot hook that does so after a reboot is enabled. Xray is not touched.

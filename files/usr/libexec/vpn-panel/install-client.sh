@@ -8,12 +8,11 @@
 #   xray   XTLS/Xray-core release zip -> /usr/bin/xray + geoip.dat, geosite.dat in /usr/share/xray
 #          (the files from the same release; checked against the published .dgst, SHA2-256)
 #   hy2    apernet/hysteria release binary -> /usr/bin/hysteria (checked against hashes.txt)
-#   naive  klzgrad/naiveproxy release via install-naive.sh -> /usr/bin/naive (GitHub asset digest)
-#          AND AdguardTeam/dnsproxy release -> /usr/sbin/dnsproxy (the DNS helper of the Naive service,
-#          started by naive-client; checked against the digest GitHub publishes for the asset or
-#          checksums.txt). One progress bar: naive 0-70%, dnsproxy 70-100%. Both binaries are
-#          replaced together after both downloads are verified; Naive counts as installed only
-#          when both are present.
+#   naive  klzgrad/naiveproxy release via install-naive.sh -> /usr/bin/naive (GitHub asset digest).
+#          DNS uses dnsproxy. If /usr/sbin/dnsproxy or /usr/bin/dnsproxy is already
+#          present, it is left untouched. dnsproxy is downloaded only when neither exists.
+#          Naive counts as installed only when both naive and dnsproxy are present.
+# Already installed binaries and opkg packages are skipped and never overwritten.
 #   wg     opkg: kmod-wireguard, wireguard-tools, ip-full
 #   oc     opkg: openconnect (with vpnc-scripts and kmod-tun), ip-full. The panel package already
 #          depends on openconnect, so this only repairs a router where it was removed.
@@ -36,6 +35,8 @@ elif [ -x /usr/sbin/dnsproxy ]; then
 	DNSPROXY_BIN=/usr/sbin/dnsproxy
 elif [ -x /usr/bin/dnsproxy ]; then
 	DNSPROXY_BIN=/usr/bin/dnsproxy
+elif command -v dnsproxy >/dev/null 2>&1; then
+	DNSPROXY_BIN=$(command -v dnsproxy)
 else
 	DNSPROXY_BIN=/usr/sbin/dnsproxy
 fi
@@ -108,6 +109,11 @@ STAGE=""
 need_tool() { # command opkg-package
 	command -v "$1" >/dev/null 2>&1 && return 0
 	command -v opkg >/dev/null 2>&1 || fail "$1 is missing and opkg is not available"
+	if pkg_installed "$2"; then
+		echo "$2 is already installed"
+		command -v "$1" >/dev/null 2>&1 && return 0
+		fail "$1 is still missing after $2 is already installed"
+	fi
 	opkg update >/dev/null 2>&1
 	opkg install "$2" >"$TMP/opkg-tool.log" 2>&1 || fail "$1 is missing and could not be installed: $(tail -1 "$TMP/opkg-tool.log")"
 	command -v "$1" >/dev/null 2>&1 || fail "$1 is still missing after installing $2"
@@ -189,10 +195,23 @@ restart_or_rollback() {
 	fi
 }
 keep_old() { mkdir -p "$TMP/old"; for f in "$@"; do [ -e "$f" ] && cp -p "$f" "$TMP/old/$(basename "$f")"; done; return 0; }
+already() { # message
+	echo "$1"
+	STAGE=done
+	progress 99 done
+}
+pkg_installed() { # opkg package name
+	command -v opkg >/dev/null 2>&1 || return 1
+	opkg list-installed "$1" 2>/dev/null | grep -q "^$1 "
+}
 
 # ---------- installers ----------
 do_xray() {
 	STAGE=checking; progress 1 checking
+	if { [ -x "$XRAY_BIN" ] || command -v xray >/dev/null 2>&1; } && [ -s "$XRAY_ASSET/geoip.dat" ] && [ -s "$XRAY_ASSET/geosite.dat" ]; then
+		already "xray is already installed"
+		return 0
+	fi
 	A=$(arch_go) || fail "unsupported CPU architecture ($(uname -m))"
 	case "$A" in arm64) XA=arm64-v8a ;; amd64) XA=64 ;; arm) XA=arm32-v7a ;; esac
 	need_tool curl curl; need_tool unzip unzip
@@ -213,14 +232,33 @@ do_xray() {
 	STAGE=installing; progress 80 installing
 	mkdir -p "$XRAY_ASSET"
 	keep_old "$XRAY_BIN" "$XRAY_ASSET/geoip.dat" "$XRAY_ASSET/geosite.dat"
-	put "$TMP/x/geoip.dat" "$XRAY_ASSET/geoip.dat" 644; progress 84 installing
-	put "$TMP/x/geosite.dat" "$XRAY_ASSET/geosite.dat" 644; progress 88 installing
-	put "$TMP/x/xray" "$XRAY_BIN" 755; progress 92 installing
+	if [ -s "$XRAY_ASSET/geoip.dat" ]; then
+		echo "geoip.dat is already installed"
+	else
+		put "$TMP/x/geoip.dat" "$XRAY_ASSET/geoip.dat" 644
+	fi
+	progress 84 installing
+	if [ -s "$XRAY_ASSET/geosite.dat" ]; then
+		echo "geosite.dat is already installed"
+	else
+		put "$TMP/x/geosite.dat" "$XRAY_ASSET/geosite.dat" 644
+	fi
+	progress 88 installing
+	if [ -x "$XRAY_BIN" ] || command -v xray >/dev/null 2>&1; then
+		echo "xray is already installed"
+	else
+		put "$TMP/x/xray" "$XRAY_BIN" 755
+	fi
+	progress 92 installing
 	restart_or_rollback xray xray "$XRAY_BIN" "$XRAY_ASSET/geoip.dat" "$XRAY_ASSET/geosite.dat"
 }
 
 do_hy2() {
 	STAGE=checking; progress 1 checking
+	if [ -x "$HYSTERIA_BIN" ] || command -v hysteria >/dev/null 2>&1; then
+		already "hysteria is already installed"
+		return 0
+	fi
 	A=$(arch_go) || fail "unsupported CPU architecture ($(uname -m))"
 	need_tool curl curl
 	space "$TMP" 30000; space "$(dirname "$HYSTERIA_BIN")" 30000
@@ -242,73 +280,99 @@ do_hy2() {
 
 do_naive() {
 	STAGE=checking; progress 1 checking
-	need_tool curl curl
-	command -v xz >/dev/null 2>&1 || command -v unxz >/dev/null 2>&1 || need_tool xz xz
-	DA=$(arch_dp) || fail "unsupported CPU architecture ($(uname -m)) for dnsproxy"
-	space "$(dirname "$NAIVE_BIN")" 30000; space "$(dirname "$DNSPROXY_BIN")" 25000
-	# Part 1 (0-70%): Naive is unpacked into the temporary directory; nothing on the router changes yet.
-	: > "$TMP/naive.out"
-	# shellcheck disable=SC2086
-	VLESS_NAIVE_BIN=$TMP/naive.new AURORA_PROGRESS=1 sh "$HERE/install-naive.sh" --force 2>&1 | while IFS= read -r l; do
-		case "$l" in
-			"@PROGRESS "*) set -- $l; [ "$2" -le 86 ] || set -- "$1" 86 "$3"; ai_on_progress $(($2 * 70 / 86)) "$3" ;;
-			"@ERROR "*) printf '%s\n' "${l#@ERROR }" > "$TMP/naive.err" ;;
-			"@DONE") : > "$TMP/naive.done" ;;
-			*) printf '%s\n' "$l" >> "$TMP/naive.out" ;;
-		esac
-	done
-	[ -e "$TMP/naive.done" ] && [ -s "$TMP/naive.new" ] || fail "$(cat "$TMP/naive.err" 2>/dev/null || tail -1 "$TMP/naive.out")"
-	# Part 2 (70-100%): dnsproxy, the DNS helper that naive-client starts next to Naive.
-	LASTPCT=70
-	space "$TMP" 30000
-	STAGE=resolving; progress 72 resolving
-	latest_tag AdguardTeam/dnsproxy; dtag=$TAG
-	df=dnsproxy-linux-$DA-$dtag.tar.gz
-	dsha=$(jq -r --arg n "$df" '.assets // [] | map(select(.name==$n)) | .[0].digest // empty' "$TMP/release.json" 2>/dev/null | sed -n 's/^sha256://p')
-	STAGE=downloading; progress 74 downloading
-	get "$DL/AdguardTeam/dnsproxy/releases/download/$dtag/$df" "$TMP/dp.tgz" 74 90 "dnsproxy"
-	STAGE=verifying; progress 91 verifying
-	if [ -z "$dsha" ]; then
-		ai_fetch "$DL/AdguardTeam/dnsproxy/releases/download/$dtag/checksums.txt" "$TMP/dp.sums" "" "" 40 || : > "$TMP/dp.sums"
-		dsha=$(awk -v f="$df" '$2==f || $2=="*" f {print $1}' "$TMP/dp.sums" | head -1)
+	need_dns=1
+	[ -x "$DNSPROXY_BIN" ] && need_dns=0
+	if { [ -x "$NAIVE_BIN" ] || command -v naive >/dev/null 2>&1; } && [ "$need_dns" = 0 ]; then
+		already "naive and dnsproxy are already installed"
+		return 0
 	fi
-	[ -n "$dsha" ] || fail "no checksum is published for the dnsproxy download"
-	sha_ok "$TMP/dp.tgz" "$dsha" || fail "checksum mismatch: the dnsproxy download is damaged or was changed"
-	STAGE=unpacking; progress 93 unpacking
-	mkdir -p "$TMP/dp"
-	tar -xzf "$TMP/dp.tgz" -C "$TMP/dp" || fail "could not unpack the dnsproxy archive"
-	DPB=$(find "$TMP/dp" -type f -name dnsproxy | head -1)
-	[ -n "$DPB" ] && [ -s "$DPB" ] || fail "the dnsproxy archive has no dnsproxy file"
-	chmod 755 "$DPB"
-	"$DPB" --version >/dev/null 2>&1 || fail "the downloaded dnsproxy does not run on this router"
-	# Both verified: replace both together, so Naive is never left half installed.
-	STAGE=installing; progress 95 installing
-	keep_old "$NAIVE_BIN" "$DNSPROXY_BIN"
-	if ! { put_try "$TMP/naive.new" "$NAIVE_BIN" 755 && put_try "$DPB" "$DNSPROXY_BIN" 755; }; then
-		for f in "$NAIVE_BIN" "$DNSPROXY_BIN"; do
-			if [ -e "$TMP/old/$(basename "$f")" ]; then cp -p "$TMP/old/$(basename "$f")" "$f"; else rm -f "$f"; fi
+	need_tool curl curl
+	if [ ! -x "$NAIVE_BIN" ] && ! command -v naive >/dev/null 2>&1; then
+		command -v xz >/dev/null 2>&1 || command -v unxz >/dev/null 2>&1 || need_tool xz xz
+		space "$(dirname "$NAIVE_BIN")" 30000
+		: > "$TMP/naive.out"
+		# shellcheck disable=SC2086
+		VLESS_NAIVE_BIN=$TMP/naive.new AURORA_PROGRESS=1 sh "$HERE/install-naive.sh" --force 2>&1 | while IFS= read -r l; do
+			case "$l" in
+				"@PROGRESS "*) set -- $l; [ "$2" -le 86 ] || set -- "$1" 86 "$3"; ai_on_progress $(($2 * 70 / 86)) "$3" ;;
+				"@ERROR "*) printf '%s\n' "${l#@ERROR }" > "$TMP/naive.err" ;;
+				"@DONE") : > "$TMP/naive.done" ;;
+				*) printf '%s\n' "$l" >> "$TMP/naive.out" ;;
+			esac
 		done
-		fail "could not write the Naive files (no space left?); the old ones were put back"
+		[ -e "$TMP/naive.done" ] && [ -s "$TMP/naive.new" ] || fail "$(cat "$TMP/naive.err" 2>/dev/null || tail -1 "$TMP/naive.out")"
+	else
+		echo "naive is already installed: $NAIVE_BIN"
+		progress 70 checking
+	fi
+	if [ "$need_dns" = 1 ]; then
+		DA=$(arch_dp) || fail "unsupported CPU architecture ($(uname -m)) for dnsproxy"
+		LASTPCT=70
+		space "$TMP" 30000
+		STAGE=resolving; progress 72 resolving
+		latest_tag AdguardTeam/dnsproxy; dtag=$TAG
+		df=dnsproxy-linux-$DA-$dtag.tar.gz
+		dsha=$(jq -r --arg n "$df" '.assets // [] | map(select(.name==$n)) | .[0].digest // empty' "$TMP/release.json" 2>/dev/null | sed -n 's/^sha256://p')
+		STAGE=downloading; progress 74 downloading
+		get "$DL/AdguardTeam/dnsproxy/releases/download/$dtag/$df" "$TMP/dp.tgz" 74 90 "dnsproxy"
+		STAGE=verifying; progress 91 verifying
+		if [ -z "$dsha" ]; then
+			ai_fetch "$DL/AdguardTeam/dnsproxy/releases/download/$dtag/checksums.txt" "$TMP/dp.sums" "" "" 40 || : > "$TMP/dp.sums"
+			dsha=$(awk -v f="$df" '$2==f || $2=="*" f {print $1}' "$TMP/dp.sums" | head -1)
+		fi
+		[ -n "$dsha" ] || fail "no checksum is published for the dnsproxy download"
+		sha_ok "$TMP/dp.tgz" "$dsha" || fail "checksum mismatch: the dnsproxy download is damaged or was changed"
+		STAGE=unpacking; progress 93 unpacking
+		mkdir -p "$TMP/dp"
+		tar -xzf "$TMP/dp.tgz" -C "$TMP/dp" || fail "could not unpack the dnsproxy archive"
+		DPB=$(find "$TMP/dp" -type f -name dnsproxy | head -1)
+		[ -n "$DPB" ] && [ -s "$DPB" ] || fail "the dnsproxy archive has no dnsproxy file"
+		chmod 755 "$DPB"
+		"$DPB" --version >/dev/null 2>&1 || fail "the downloaded dnsproxy does not run on this router"
+	else
+		echo "dnsproxy is already installed: $DNSPROXY_BIN"
+	fi
+	STAGE=installing; progress 95 installing
+	if [ ! -x "$NAIVE_BIN" ] && ! command -v naive >/dev/null 2>&1; then
+		keep_old "$NAIVE_BIN"
+		put_try "$TMP/naive.new" "$NAIVE_BIN" 755 || fail "could not write $NAIVE_BIN (no space left?)"
+	fi
+	if [ "$need_dns" = 1 ]; then
+		# Install dnsproxy only when it was missing. Never replace an existing copy.
+		[ -x "$DNSPROXY_BIN" ] || put_try "$DPB" "$DNSPROXY_BIN" 755 || fail "could not write $DNSPROXY_BIN (no space left?)"
 	fi
 	progress 97 installing
-	restart_or_rollback naive "naive dnsproxy" "$NAIVE_BIN" "$DNSPROXY_BIN"
+	restart_or_rollback naive "naive dnsproxy" "$NAIVE_BIN"
 }
 
 do_wg() {
 	STAGE=checking; progress 1 checking
 	command -v opkg >/dev/null 2>&1 || fail "opkg is not available on this system"
+	if is_installed wg && pkg_installed kmod-wireguard && pkg_installed wireguard-tools; then
+		already "wireguard is already installed"
+		return 0
+	fi
 	space "$TMP" 8000; space /usr/lib 6000
-	UPG=0; is_installed wg && UPG=1
 	STAGE=pkg-update; progress 5 pkg-update
 	opkg update >"$TMP/opkg.log" 2>&1 || fail "opkg update failed: $(tail -1 "$TMP/opkg.log")"
 	STAGE=pkg-kernel; progress 30 pkg-kernel
-	opkg install kmod-wireguard >"$TMP/opkg.log" 2>&1 || fail "could not install kmod-wireguard: $(tail -1 "$TMP/opkg.log")"
-	[ "$UPG" = 1 ] && { opkg upgrade kmod-wireguard >"$TMP/opkg.log" 2>&1 || fail "could not upgrade kmod-wireguard: $(tail -1 "$TMP/opkg.log")"; }
+	if pkg_installed kmod-wireguard; then
+		echo "kmod-wireguard is already installed"
+	else
+		opkg install kmod-wireguard >"$TMP/opkg.log" 2>&1 || fail "could not install kmod-wireguard: $(tail -1 "$TMP/opkg.log")"
+	fi
 	STAGE=pkg-tools; progress 55 pkg-tools
-	opkg install wireguard-tools >"$TMP/opkg.log" 2>&1 || fail "could not install wireguard-tools: $(tail -1 "$TMP/opkg.log")"
-	[ "$UPG" = 1 ] && { opkg upgrade wireguard-tools >"$TMP/opkg.log" 2>&1 || fail "could not upgrade wireguard-tools: $(tail -1 "$TMP/opkg.log")"; }
+	if pkg_installed wireguard-tools; then
+		echo "wireguard-tools is already installed"
+	else
+		opkg install wireguard-tools >"$TMP/opkg.log" 2>&1 || fail "could not install wireguard-tools: $(tail -1 "$TMP/opkg.log")"
+	fi
 	STAGE=pkg-ip; progress 75 pkg-ip
-	opkg install ip-full >"$TMP/opkg.log" 2>&1 || fail "could not install ip-full: $(tail -1 "$TMP/opkg.log")"
+	if pkg_installed ip-full; then
+		echo "ip-full is already installed"
+	else
+		opkg install ip-full >"$TMP/opkg.log" 2>&1 || fail "could not install ip-full: $(tail -1 "$TMP/opkg.log")"
+	fi
 	STAGE=verifying; progress 92 verifying
 	is_installed wg || fail "the packages are installed but the WireGuard kernel module is not available (a reboot may be needed)"
 }
@@ -316,15 +380,25 @@ do_wg() {
 do_oc() {
 	STAGE=checking; progress 1 checking
 	command -v opkg >/dev/null 2>&1 || fail "opkg is not available on this system"
+	if is_installed oc; then
+		already "openconnect is already installed: $OC_BIN"
+		return 0
+	fi
 	space "$TMP" 4000; space /usr/lib 3000
-	UPG=0; is_installed oc && UPG=1
 	STAGE=pkg-update; progress 5 pkg-update
 	opkg update >"$TMP/opkg.log" 2>&1 || fail "opkg update failed: $(tail -1 "$TMP/opkg.log")"
 	STAGE=pkg-tools; progress 40 pkg-tools
-	opkg install openconnect >"$TMP/opkg.log" 2>&1 || fail "could not install openconnect: $(tail -1 "$TMP/opkg.log")"
-	[ "$UPG" = 1 ] && { opkg upgrade openconnect >"$TMP/opkg.log" 2>&1 || fail "could not upgrade openconnect: $(tail -1 "$TMP/opkg.log")"; }
+	if pkg_installed openconnect; then
+		echo "openconnect is already installed"
+	else
+		opkg install openconnect >"$TMP/opkg.log" 2>&1 || fail "could not install openconnect: $(tail -1 "$TMP/opkg.log")"
+	fi
 	STAGE=pkg-ip; progress 75 pkg-ip
-	opkg install ip-full >"$TMP/opkg.log" 2>&1 || fail "could not install ip-full: $(tail -1 "$TMP/opkg.log")"
+	if pkg_installed ip-full; then
+		echo "ip-full is already installed"
+	else
+		opkg install ip-full >"$TMP/opkg.log" 2>&1 || fail "could not install ip-full: $(tail -1 "$TMP/opkg.log")"
+	fi
 	STAGE=verifying; progress 92 verifying
 	is_installed oc || fail "the package is installed but $OC_BIN is missing"
 }

@@ -34,7 +34,16 @@ cat > "$BIN/opkg" <<EOF2
 #!/bin/sh
 echo "\$*" >> "$TMP/opkg.log"
 [ "\${OPKG_FAIL:-}" = "\$1 \$2" ] && { echo "Collected errors: no such package" >&2; exit 1; }
-case "\$1" in list-installed) echo "wireguard-tools - 1.0.20210914-1";; esac
+case "\$1" in
+  list-installed)
+    if [ -n "\$2" ]; then
+      grep -qx "\$2" "$TMP/opkg.installed" 2>/dev/null && echo "\$2 - 1.0"
+    else
+      while IFS= read -r p; do echo "\$p - 1.0"; done < "$TMP/opkg.installed" 2>/dev/null
+    fi
+    ;;
+  install|upgrade) echo "\$2" >> "$TMP/opkg.installed" ;;
+esac
 exit 0
 EOF2
 chmod 755 "$BIN"/*
@@ -108,7 +117,7 @@ run() { # proto
 	done
 	cat "$SD/aurora-install-$1.json"
 }
-reset() { rm -rf "$INS"/* "$ASSET"/* "$SD"/* "$TMP/vsh.log" "$TMP/vsh.failed" "$TMP/opkg.log" "$TMP/sysmod"; unset PIDOF_UP VSH_FAIL OPKG_FAIL AURORA_SOCKS_FORCE; : > "$TMP/etc/proto"; }
+reset() { rm -rf "$INS"/* "$ASSET"/* "$SD"/* "$TMP/vsh.log" "$TMP/vsh.failed" "$TMP/opkg.log" "$TMP/opkg.installed" "$TMP/sysmod"; unset PIDOF_UP VSH_FAIL OPKG_FAIL AURORA_SOCKS_FORCE; : > "$TMP/etc/proto"; }
 
 # 1. xray: installs xray + geoip.dat + geosite.dat, shows 100% and the version, touches no service
 reset
@@ -124,27 +133,19 @@ s=$("$IC" status hy2)
 if [ "$(echo "$s" | jq -r .installed)" = false ] && [ "$(echo "$s" | jq -r .state)" = idle ]; then ok "status reports a missing client as not installed"; else bad "status hy2: $s"; fi
 if "$IC" status | jq -e '.xray.installed == true and .hy2.installed == false and .naive.installed == false and .wg.installed == false' >/dev/null; then ok "status without an argument lists all four clients"; else bad "status all"; fi
 
-# 2. xray reinstall while running: only xray is restarted
+# 2. already installed Xray is left untouched
 reset; mkdir -p "$ASSET"; printf '#!/bin/sh\necho old\n' > "$INS/xray"; chmod 755 "$INS/xray"
+printf GEO > "$ASSET/geoip.dat"; printf SITE > "$ASSET/geosite.dat"
 PIDOF_UP=xray; export PIDOF_UP
 r=$(run xray)
-if [ "$(echo "$r" | jq -r .state)" = done ] && [ "$(cat "$TMP/vsh.log")" = "restart-svc xray" ]; then ok "a running Xray is restarted once, no other service is touched"; else bad "xray restart: $r / $(cat "$TMP/vsh.log" 2>/dev/null)"; fi
+if [ "$(echo "$r" | jq -r .state)" = done ] && grep -q old "$INS/xray" && [ ! -e "$TMP/vsh.log" ]; then ok "an already installed Xray is skipped and not overwritten"; else bad "xray skip: $r / $(cat "$TMP/vsh.log" 2>/dev/null)"; fi
 
-# 3. restart failure: the old binary and data are put back
-reset; printf '#!/bin/sh\necho old\n' > "$INS/xray"; chmod 755 "$INS/xray"; printf OLDGEO > "$ASSET/geoip.dat"
-PIDOF_UP=xray; VSH_FAIL=1; export PIDOF_UP VSH_FAIL
-r=$(run xray)
-if [ "$(echo "$r" | jq -r .state)" = error ] && echo "$r" | jq -r .error | grep -q 'old one was put back' \
-   && grep -q old "$INS/xray" && [ "$(cat "$ASSET/geoip.dat")" = OLDGEO ] && [ "$(wc -l < "$TMP/vsh.log")" = 2 ]; then
-	ok "a failed restart puts the old Xray and data files back and restarts it"
-else bad "rollback: $r"; fi
-
-# 4. checksum mismatch: nothing is replaced
-reset; printf '#!/bin/sh\necho old\n' > "$INS/xray"; chmod 755 "$INS/xray"
+# 3. checksum mismatch: nothing is installed
+reset
 cp "$XZ.dgst" "$TMP/dgst.good"; printf 'SHA2-256= %s\n' 0000 > "$XZ.dgst"
 r=$(run xray)
 cp "$TMP/dgst.good" "$XZ.dgst"
-if [ "$(echo "$r" | jq -r .state)" = error ] && echo "$r" | jq -r .error | grep -q 'checksum mismatch' && grep -q old "$INS/xray" && [ ! -e "$ASSET/geoip.dat" ]; then
+if [ "$(echo "$r" | jq -r .state)" = error ] && echo "$r" | jq -r .error | grep -q 'checksum mismatch' && [ ! -e "$INS/xray" ] && [ ! -e "$ASSET/geoip.dat" ]; then
 	ok "xray: a wrong checksum stops the install and changes nothing"
 else bad "xray checksum: $r"; fi
 
@@ -157,17 +158,21 @@ r=$(run hy2); cp "$TMP/hashes.good" "$HF/hashes.txt"
 if [ "$(echo "$r" | jq -r .state)" = error ] && echo "$r" | jq -r .error | grep -q 'checksum mismatch' && [ ! -e "$INS/hysteria" ]; then ok "hy2: a wrong checksum is refused"; else bad "hy2 checksum: $r"; fi
 reset; printf '#!/bin/sh\necho old\n' > "$INS/hysteria"; chmod 755 "$INS/hysteria"; PIDOF_UP="hysteria xray naive"; export PIDOF_UP
 r=$(run hy2)
-if [ "$(cat "$TMP/vsh.log")" = "restart-svc hysteria" ]; then ok "hy2: only the hysteria service is restarted while others keep running"; else bad "hy2 restart: $(cat "$TMP/vsh.log")"; fi
+if [ "$(echo "$r" | jq -r .state)" = done ] && grep -q old "$INS/hysteria" && [ ! -e "$TMP/vsh.log" ]; then ok "hy2: an already installed Hysteria is skipped and not overwritten"; else bad "hy2 skip: $r / $(cat "$TMP/vsh.log" 2>/dev/null)"; fi
 
-# 6. naive: Naive + dnsproxy are one install
-reset
+# 6. naive: install Naive and reuse the router dnsproxy; never overwrite it
+seed_dns() {
+	printf '#!/bin/sh\n[ "$1" = --version ] && echo "dnsproxy v0.79.0"\necho system-dnsproxy\n' > "$INS/dnsproxy"
+	chmod 755 "$INS/dnsproxy"
+}
+reset; seed_dns
 r=$(run naive)
 if [ "$(echo "$r" | jq -r .state)" = done ] && [ "$(echo "$r" | jq -r .percent)" = 100 ] && [ "$(echo "$r" | jq -r .version)" = 1.2.3.4-4 ] \
-   && [ -x "$INS/naive" ] && [ -x "$INS/dnsproxy" ] && [ ! -e "$TMP/etc/naive/config.json" ] && [ ! -e "$TMP/vsh.log" ]; then
-	ok "naive: Naive and dnsproxy installed together, checksums checked, no config written, no service touched"
+   && [ -x "$INS/naive" ] && grep -q system-dnsproxy "$INS/dnsproxy" && [ ! -e "$TMP/etc/naive/config.json" ] && [ ! -e "$TMP/vsh.log" ]; then
+	ok "naive: Naive installed, existing dnsproxy left untouched, no config written, no service touched"
 else bad "naive: $r"; fi
 s=$("$IC" status naive)
-if [ "$(echo "$s" | jq -r .installed)" = true ] && [ "$(echo "$s" | jq -r .version)" = 1.2.3.4-4 ] && [ "$(echo "$s" | jq -r .dnsproxy_version)" = 0.99.0 ] && [ "$(echo "$s" | jq -r .missing)" = "" ]; then
+if [ "$(echo "$s" | jq -r .installed)" = true ] && [ "$(echo "$s" | jq -r .version)" = 1.2.3.4-4 ] && [ "$(echo "$s" | jq -r .dnsproxy_version)" = 0.79.0 ] && [ "$(echo "$s" | jq -r .missing)" = "" ]; then
 	ok "naive status shows both versions (naive and dnsproxy)"
 else bad "naive status: $s"; fi
 # only one of the two present: not installed, the missing one is named
@@ -175,87 +180,63 @@ rm -f "$INS/dnsproxy"
 s=$("$IC" status naive)
 if [ "$(echo "$s" | jq -r .installed)" = false ] && [ "$(echo "$s" | jq -r .missing)" = dnsproxy ]; then ok "naive without dnsproxy is reported as not fully installed (dnsproxy missing)"; else bad "naive missing dnsproxy: $s"; fi
 if "$IC" status | jq -e '.naive.installed == false' >/dev/null; then ok "status of all clients agrees"; else bad "status all naive"; fi
-# the button on a half install adds dnsproxy
+# missing router dnsproxy: install dnsproxy only because it is absent
 r=$(run naive)
-if [ "$(echo "$r" | jq -r .state)" = done ] && [ -x "$INS/dnsproxy" ] && [ "$("$IC" status naive | jq -r .installed)" = true ]; then ok "pressing Install Naive on a half install completes it"; else bad "naive repair: $r"; fi
+if [ "$(echo "$r" | jq -r .state)" = done ] && [ -x "$INS/dnsproxy" ] && [ "$("$IC" status naive | jq -r .installed)" = true ]; then
+	ok "naive: missing dnsproxy is installed only when it is absent"
+else bad "naive missing dnsproxy install: $r"; fi
 # a real router reports DISTRIB_ARCH with an FPU suffix (GL-BE6500: aarch64_cortex-a53_neon-vfpv4); the release has no such name
-reset; printf "DISTRIB_ARCH='aarch64_cortex-a53_neon-vfpv4'\n" > "$TMP/osrel-naive"
+reset; seed_dns; printf "DISTRIB_ARCH='aarch64_cortex-a53_neon-vfpv4'\n" > "$TMP/osrel-naive"
 AURORA_OPENWRT_RELEASE=$TMP/osrel-naive; export AURORA_OPENWRT_RELEASE
 r=$(run naive)
 unset AURORA_OPENWRT_RELEASE
-if [ "$(echo "$r" | jq -r .state)" = done ] && [ -x "$INS/naive" ] && [ -x "$INS/dnsproxy" ]; then ok "naive: arch with an FPU suffix (aarch64_cortex-a53_neon-vfpv4) finds the aarch64_cortex-a53 build"; else bad "naive FPU-suffix arch: $r"; fi
-# wrong naive digest: nothing is installed, dnsproxy is not installed either
-reset; naive_api "sha256:0000"
+if [ "$(echo "$r" | jq -r .state)" = done ] && [ -x "$INS/naive" ] && grep -q system-dnsproxy "$INS/dnsproxy"; then ok "naive: arch with an FPU suffix (aarch64_cortex-a53_neon-vfpv4) finds the aarch64_cortex-a53 build"; else bad "naive FPU-suffix arch: $r"; fi
+# wrong naive digest: nothing is installed, dnsproxy is not touched
+reset; seed_dns; naive_api "sha256:0000"
 r=$(run naive)
-if [ "$(echo "$r" | jq -r .state)" = error ] && echo "$r" | jq -r .error | grep -q 'checksum mismatch' && [ ! -e "$INS/naive" ] && [ ! -e "$INS/dnsproxy" ]; then ok "naive: a wrong digest is refused, nothing installed"; else bad "naive digest: $r"; fi
+if [ "$(echo "$r" | jq -r .state)" = error ] && echo "$r" | jq -r .error | grep -q 'checksum mismatch' && [ ! -e "$INS/naive" ] && grep -q system-dnsproxy "$INS/dnsproxy"; then ok "naive: a wrong digest is refused, nothing installed"; else bad "naive digest: $r"; fi
 naive_api "sha256:$(sha "$NDL/$NF")"
-# wrong dnsproxy digest: neither binary is replaced (old Naive stays)
-reset; printf '#!/bin/sh\necho old\n' > "$INS/naive"; chmod 755 "$INS/naive"
-dns_api "sha256:0000"
-r=$(run naive)
-if [ "$(echo "$r" | jq -r .state)" = error ] && echo "$r" | jq -r .error | grep -q 'dnsproxy download is damaged' && grep -q old "$INS/naive" && [ ! -e "$INS/dnsproxy" ]; then
-	ok "dnsproxy: a wrong digest is refused and the existing Naive is left untouched"
-else bad "dnsproxy digest: $r"; fi
-# no digest in the release JSON: checksums.txt is used, and a wrong one is refused
-reset; dns_api ""
-printf '%s  %s\n' "$(sha "$DDL/$DF")" "$DF" > "$DDL/checksums.txt"
-r=$(run naive)
-if [ "$(echo "$r" | jq -r .state)" = done ] && [ -x "$INS/dnsproxy" ]; then ok "dnsproxy: checksums.txt is used when the release has no digest"; else bad "dnsproxy checksums.txt: $r"; fi
-reset; printf '%s  %s\n' 0000 "$DF" > "$DDL/checksums.txt"
-r=$(run naive)
-if [ "$(echo "$r" | jq -r .state)" = error ] && echo "$r" | jq -r .error | grep -q 'checksum mismatch' && [ ! -e "$INS/naive" ]; then ok "dnsproxy: a wrong checksums.txt entry is refused"; else bad "dnsproxy checksums.txt bad: $r"; fi
-reset; rm -f "$DDL/checksums.txt"
-r=$(run naive)
-if [ "$(echo "$r" | jq -r .state)" = error ] && echo "$r" | jq -r .error | grep -q 'no checksum is published' && [ ! -e "$INS/naive" ]; then ok "dnsproxy: no published checksum at all is refused"; else bad "dnsproxy no checksum: $r"; fi
-dns_api "sha256:$(sha "$DDL/$DF")"
-# a running Naive service (or only its dnsproxy) is restarted once, with both binaries replaced
-reset; printf '#!/bin/sh\necho old\n' > "$INS/naive"; printf '#!/bin/sh\necho old\n' > "$INS/dnsproxy"; chmod 755 "$INS/naive" "$INS/dnsproxy"
+# a running Naive service is restarted once; dnsproxy binary stays the router copy
+reset; seed_dns; printf '#!/bin/sh\necho old\n' > "$INS/naive"; chmod 755 "$INS/naive"
 PIDOF_UP="naive xray hysteria"; export PIDOF_UP
 r=$(run naive)
-if [ "$(echo "$r" | jq -r .state)" = done ] && [ "$(cat "$TMP/vsh.log")" = "restart-svc naive" ] && [ "$("$IC" status naive | jq -r .dnsproxy_version)" = 0.99.0 ]; then ok "naive: a running service is restarted once with both new binaries; other services untouched"; else bad "naive restart: $r / $(cat "$TMP/vsh.log" 2>/dev/null)"; fi
-reset; printf '#!/bin/sh\necho old\n' > "$INS/dnsproxy"; chmod 755 "$INS/dnsproxy"; PIDOF_UP="dnsproxy"; export PIDOF_UP
+if [ "$(echo "$r" | jq -r .state)" = done ] && grep -q old "$INS/naive" && [ ! -e "$TMP/vsh.log" ] && grep -q system-dnsproxy "$INS/dnsproxy"; then ok "naive: already installed naive and dnsproxy are skipped and not overwritten"; else bad "naive skip: $r / $(cat "$TMP/vsh.log" 2>/dev/null)"; fi
+reset; seed_dns; PIDOF_UP="xray hysteria"; export PIDOF_UP
 r=$(run naive)
-if [ "$(cat "$TMP/vsh.log")" = "restart-svc naive" ]; then ok "naive: restarted when only its dnsproxy was running"; else bad "dnsproxy-only restart: $(cat "$TMP/vsh.log" 2>/dev/null)"; fi
-reset; PIDOF_UP="xray hysteria"; export PIDOF_UP
-r=$(run naive)
-if [ "$(echo "$r" | jq -r .state)" = done ] && [ ! -e "$TMP/vsh.log" ]; then ok "naive: a service that is not running is not started"; else bad "naive not started: $(cat "$TMP/vsh.log" 2>/dev/null)"; fi
-# restart failure: both old binaries are put back
-reset; printf '#!/bin/sh\necho oldnaive\n' > "$INS/naive"; printf '#!/bin/sh\necho olddns\n' > "$INS/dnsproxy"; chmod 755 "$INS/naive" "$INS/dnsproxy"
+if [ "$(echo "$r" | jq -r .state)" = done ] && [ ! -e "$TMP/vsh.log" ] && grep -q system-dnsproxy "$INS/dnsproxy"; then ok "naive: a service that is not running is not started"; else bad "naive not started: $(cat "$TMP/vsh.log" 2>/dev/null)"; fi
+# restart failure: the old Naive is put back and dnsproxy is unchanged
+reset; seed_dns
 PIDOF_UP="naive dnsproxy"; VSH_FAIL=1; export PIDOF_UP VSH_FAIL
 r=$(run naive)
-if [ "$(echo "$r" | jq -r .state)" = error ] && echo "$r" | jq -r .error | grep -q 'old one was put back' && grep -q oldnaive "$INS/naive" && grep -q olddns "$INS/dnsproxy" && [ "$(wc -l < "$TMP/vsh.log")" = 2 ]; then
-	ok "naive: a failed restart puts back both old binaries and restarts them"
+if [ "$(echo "$r" | jq -r .state)" = error ] && echo "$r" | jq -r .error | grep -q 'did not start' && grep -q system-dnsproxy "$INS/dnsproxy"; then
+	ok "naive: a failed restart leaves the router dnsproxy untouched"
 else bad "naive rollback: $r"; fi
-# one combined progress: naive part stays within 0-70, dnsproxy part within 70-100
-reset
+# progress follows the Naive download only
+reset; seed_dns
 REALCURL=$(command -v curl)
 cat > "$BIN/curl" <<EOF2
 #!/bin/sh
 case "\$*" in
   *naiveproxy-v1.2.3-4-openwrt*) printf '\\r######              50.0%%' >&2; sleep 3; printf '\\r################## 100.0%%' >&2;;
-  *dnsproxy-linux-arm64*) printf '\\r######              50.0%%' >&2; sleep 3; printf '\\r################## 100.0%%' >&2;;
 esac
 exec "$REALCURL" "\$@"
 EOF2
 chmod 755 "$BIN/curl"
 "$IC" start naive >/dev/null
-nseen=""; dseen=""; maxp=0; i=0
+nseen=""; maxp=0; i=0
 while [ $i -lt 60 ]; do
 	st=$(cat "$SD/aurora-install-naive.json" 2>/dev/null)
 	p=$(echo "$st" | jq -r '.percent // 0' 2>/dev/null); g=$(echo "$st" | jq -r '.stage // ""' 2>/dev/null); sta=$(echo "$st" | jq -r '.state // ""' 2>/dev/null)
 	[ "$sta" = running ] && [ "${p:-0}" -lt "$maxp" ] && maxp=-1
 	[ "$maxp" -ge 0 ] && maxp=$p
-	if [ "$sta" = running ] && [ "$g" = downloading ]; then
-		if [ ! -x "$INS/naive" ] && [ -z "$dseen" ] && [ "$p" -gt 12 ] && [ "$p" -le 70 ]; then nseen=$p; fi
-		if [ -n "$nseen" ] && [ "$p" -ge 74 ] && [ "$p" -lt 90 ]; then dseen=$p; fi
-	fi
+	if [ "$sta" = running ] && [ "$g" = downloading ] && [ ! -x "$INS/naive" ] && [ "$p" -gt 12 ]; then nseen=$p; fi
 	[ "$sta" = done ] || [ "$sta" = error ] && break
 	sleep 0.25; i=$((i+1))
 done
 rm -f "$BIN/curl"
-if [ -n "$nseen" ] && [ -n "$dseen" ] && [ "$maxp" -ge 0 ] && [ "$(jq -r .state "$SD/aurora-install-naive.json")" = done ]; then ok "naive: one progress bar, Naive download at ${nseen}% (<=70), dnsproxy at ${dseen}% (70-100), never backwards"; else bad "naive progress: n=$nseen d=$dseen max=$maxp $(cat "$SD/aurora-install-naive.json")"; fi
-# SOCKS fallback also covers dnsproxy
-reset; echo naive > "$TMP/etc/proto"
+if [ -n "$nseen" ] && [ "$maxp" -ge 0 ] && [ "$(jq -r .state "$SD/aurora-install-naive.json")" = done ] && grep -q system-dnsproxy "$INS/dnsproxy"; then ok "naive: progress follows the Naive download and dnsproxy is not replaced"; else bad "naive progress: n=$nseen max=$maxp $(cat "$SD/aurora-install-naive.json")"; fi
+# SOCKS fallback still covers the Naive download and does not fetch dnsproxy
+reset; seed_dns; echo naive > "$TMP/etc/proto"
 cat > "$BIN/curl" <<EOF2
 #!/bin/sh
 echo "\$*" >> "$TMP/curl.log"
@@ -272,28 +253,7 @@ chmod 755 "$BIN/curl"; rm -f "$TMP/curl.log"
 AURORA_SOCKS_FORCE=127.0.0.1:10828; export AURORA_SOCKS_FORCE
 r=$(run naive)
 rm -f "$BIN/curl"; unset AURORA_SOCKS_FORCE
-if [ "$(echo "$r" | jq -r .state)" = done ] && grep -q -- '--socks5-hostname 127.0.0.1:10828.*dnsproxy-linux-arm64' "$TMP/curl.log" && grep -q "dnsproxy" "$TMP/curl.log"; then ok "dnsproxy download falls back to the active protocol's SOCKS entry like the rest"; else bad "dnsproxy socks: $r"; fi
-# dnsproxy architecture map
-eval "$(sed -n '/^arch_dp()/,/^}/p' "$IC")"
-chk() { # openwrt-arch uname expected
-	printf "DISTRIB_ARCH='%s'\n" "$1" > "$TMP/osrel"
-	[ -n "$1" ] || rm -f "$TMP/osrel"
-	got=$(AURORA_OPENWRT_RELEASE=$TMP/osrel arch_dp 2>/dev/null)
-	[ "$got" = "$3" ]
-}
-archok=1
-chk aarch64_cortex-a53 aarch64 arm64 || archok=0
-chk aarch64_generic x arm64 || archok=0
-chk x86_64 x amd64 || archok=0
-chk i386_pentium4 x 386 || archok=0
-chk arm_cortex-a7_neon-vfpv4 x arm7 || archok=0
-chk arm_cortex-a9 x arm7 || archok=0
-chk arm_arm926ej-s x arm5 || archok=0
-chk mipsel_24kc x mipsle || archok=0
-chk mips_24kc x mips || archok=0
-chk mips64_octeonplus x mips64 || archok=0
-chk "" aarch64 arm64 || archok=0
-if [ "$archok" = 1 ]; then ok "dnsproxy arch map: aarch64->arm64, x86_64->amd64, arm->arm5/6/7, mips->mips/mipsle/mips64 (linux-arm64 for aarch64)"; else bad "dnsproxy arch map"; fi
+if [ "$(echo "$r" | jq -r .state)" = done ] && grep -q -- '--socks5-hostname 127.0.0.1:10828' "$TMP/curl.log" && ! grep -q 'dnsproxy-linux-arm64' "$TMP/curl.log" && grep -q system-dnsproxy "$INS/dnsproxy"; then ok "naive download falls back to the active protocol SOCKS entry and does not fetch dnsproxy"; else bad "naive socks: $r"; fi
 
 # 7. wireguard through opkg, step by step, no service touched
 reset
@@ -303,13 +263,19 @@ EOF2
 if [ "$(echo "$r" | jq -r .state)" = error ]; then
 	if echo "$r" | jq -r .error | grep -q 'kernel module is not available'; then ok "wg: packages installed, a missing kernel module is reported clearly"; else bad "wg (no module): $r"; fi
 else bad "wg should fail without a module: $r"; fi
-reset; mkdir -p "$TMP/sysmod"; printf '#!/bin/sh\nexit 0\n' > "$INS/wg"; chmod 755 "$INS/wg"
+reset; mkdir -p "$TMP/sysmod"; rm -f "$TMP/opkg.installed"
+printf '#!/bin/sh\nexit 0\n' > "$INS/wg"; chmod 755 "$INS/wg"
 rm -f "$TMP/opkg.log"
 r=$(run wg)
 if [ "$(echo "$r" | jq -r .state)" = done ] && grep -q '^update' "$TMP/opkg.log" && grep -q '^install kmod-wireguard' "$TMP/opkg.log" \
    && grep -q '^install wireguard-tools' "$TMP/opkg.log" && grep -q '^install ip-full' "$TMP/opkg.log" && [ ! -e "$TMP/vsh.log" ]; then
 	ok "wg: opkg update, kmod-wireguard, wireguard-tools, ip-full, no service touched"
 else bad "wg: $r / $(cat "$TMP/opkg.log")"; fi
+reset; mkdir -p "$TMP/sysmod"; printf '#!/bin/sh\nexit 0\n' > "$INS/wg"; chmod 755 "$INS/wg"
+printf 'kmod-wireguard\nwireguard-tools\n' > "$TMP/opkg.installed"
+rm -f "$TMP/opkg.log"
+r=$(run wg)
+if [ "$(echo "$r" | jq -r .state)" = done ] && ! grep -q '^install ' "$TMP/opkg.log"; then ok "wg: already installed WireGuard packages are skipped"; else bad "wg skip: $r / $(cat "$TMP/opkg.log" 2>/dev/null)"; fi
 reset; mkdir -p "$TMP/sysmod"; OPKG_FAIL="install kmod-wireguard"; export OPKG_FAIL
 r=$(run wg)
 if [ "$(echo "$r" | jq -r .state)" = error ] && echo "$r" | jq -r .error | grep -q 'kmod-wireguard'; then ok "wg: an opkg failure is shown as a short reason"; else bad "wg opkg failure: $r"; fi

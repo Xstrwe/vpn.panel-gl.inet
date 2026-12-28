@@ -18,6 +18,8 @@ start_service() {
 		DNSPROXY=/usr/sbin/dnsproxy
 	elif [ -x /usr/bin/dnsproxy ]; then
 		DNSPROXY=/usr/bin/dnsproxy
+	elif command -v dnsproxy >/dev/null 2>&1; then
+		DNSPROXY=$(command -v dnsproxy)
 	fi
 	if [ -n "$DNSPROXY" ]; then
 		procd_open_instance dns
