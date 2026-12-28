@@ -556,6 +556,12 @@ SRVH=; SRVP=
 if [ -n "$F" ]; then
   hp_split "$(sed -nE 's#^[a-z0-9+]+://([^@/?\#]*@)?([^/?\#]+).*#\2#p' $F 2>/dev/null | head -1)"
   [ -n "$SRVP" ] || SRVP=443
+  # No saved link: read the VLESS outbound itself, flat settings or legacy vnext.
+  if [ -z "$SRVH" ] && { [ "$S_proto" = vless ] || [ -z "$S_proto" ]; }; then
+    VSJ=$($V vless-show 2>/dev/null)
+    SRVH=$(printf '%s' "$VSJ" | jq -r '.address // empty' 2>/dev/null)
+    SRVP=$(printf '%s' "$VSJ" | jq -r '.port // empty | tostring' 2>/dev/null)
+  fi
 elif [ "$S_proto" = naive ]; then
   NSJ=$($V naive-show 2>/dev/null)
   SRVH=$(printf '%s' "$NSJ" | jq -r '.host // empty' 2>/dev/null); SRVP=$(printf '%s' "$NSJ" | jq -r '.port // empty' 2>/dev/null)

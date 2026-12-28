@@ -57,8 +57,6 @@ for (let kv in split(substr(m[4] || '?', 1), '&')) {
 	if (i < 0) q[dec(kv)] = ''; else q[dec(substr(kv, 0, i))] = dec(substr(kv, i + 1));
 }
 let type = q.type || 'tcp', sec = q.security || 'none';
-let user = { id: uuid, encryption: q.encryption || 'none' };
-if (q.flow) user.flow = q.flow;
 let ss = { network: type, security: sec, sockopt: { mark: 255 } };
 if (type == 'xhttp' || type == 'splithttp') {
 	ss.network = 'xhttp';
@@ -90,5 +88,9 @@ if (sec == 'reality') {
 	if (q.alpn) ss.tlsSettings.alpn = split(q.alpn, ',');
 	if (q.allowInsecure == '1') ss.tlsSettings.allowInsecure = true;
 } else if (sec != 'none') die("Unsupported security=" + sec);
-let proxy = { tag: 'proxy', protocol: 'vless', settings: { vnext: [ { address: sip, port: port, users: [ user ] } ] }, streamSettings: ss };
+// Xray 26.12.22 VLESS outbound: address, port, id, encryption and flow sit
+// directly in settings. Vision flow is only valid on TCP/RAW.
+let settings = { address: sip, port: port, id: uuid, encryption: q.encryption || 'none' };
+if (q.flow && (ss.network == 'tcp' || ss.network == 'raw')) settings.flow = q.flow;
+let proxy = { tag: 'proxy', protocol: 'vless', settings: settings, streamSettings: ss };
 print(sprintf("%.2J\n", base_cfg(mode, proxy)));

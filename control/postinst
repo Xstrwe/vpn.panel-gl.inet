@@ -78,6 +78,21 @@ rm -rf /www-aurora /usr/libexec/aurora-panel
 
 /etc/init.d/uhttpd restart >/dev/null 2>&1 || true
 
+# Xray 26.12.22 rejects the old nested VLESS outbound. Migrate an existing
+# config before the client is restarted, and refuse the restart if the new
+# binary does not accept the file.
+XRAY_CFG_OK=1
+MIG=/usr/libexec/vpn-panel/xray-outbound-migrate.sh
+if [ -s /etc/xray/config.json ] && [ -x "$MIG" ]; then
+	if ! "$MIG" /etc/xray/config.json; then
+		XRAY_CFG_OK=0
+		echo "WARNING: /etc/xray/config.json was not accepted by Xray after the outbound migration."
+	fi
+fi
+if [ -s /etc/xray/config.prev.json ] && [ -x "$MIG" ]; then
+	"$MIG" /etc/xray/config.prev.json >/dev/null 2>&1 || echo "WARNING: could not migrate /etc/xray/config.prev.json."
+fi
+
 # An upgrade replaces the bundled client binaries while a running process still
 # executes the old deleted file. Restart only a client that is already running.
 restart_running_client() { # init-script process
@@ -85,7 +100,11 @@ restart_running_client() { # init-script process
 		"/etc/init.d/$1" restart >/dev/null 2>&1 || echo "WARNING: could not restart $1 after the package upgrade."
 	fi
 }
-restart_running_client xray-client xray
+if [ "$XRAY_CFG_OK" = 1 ]; then
+	restart_running_client xray-client xray
+else
+	echo "WARNING: xray-client was not restarted because the migrated config failed xray run -test."
+fi
 restart_running_client hysteria-client hysteria
 restart_running_client naive-client naive
 

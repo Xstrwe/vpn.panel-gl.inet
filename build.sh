@@ -46,7 +46,8 @@ chmod 755 "$DATA/www-vpn-panel/cgi-bin/vpn" \
           "$DATA/usr/libexec/vpn-panel/oc-run.sh" \
           "$DATA/usr/libexec/vpn-panel/oc-script.sh" \
           "$DATA/usr/libexec/vpn-panel/autoupdate-run.sh" \
-          "$DATA/usr/libexec/vpn-panel/vps-sync.sh"
+          "$DATA/usr/libexec/vpn-panel/vps-sync.sh" \
+          "$DATA/usr/libexec/vpn-panel/xray-outbound-migrate.sh"
 if [ -f "$DATA/usr/libexec/vpn-panel/cardinal-sync" ]; then
   chmod 755 "$DATA/usr/libexec/vpn-panel/cardinal-sync"
 fi
@@ -79,6 +80,7 @@ for s in \
   "$DATA/usr/libexec/vpn-panel/install-client.sh" \
   "$DATA/usr/libexec/vpn-panel/install-lib.sh" \
   "$DATA/usr/libexec/vpn-panel/vps-sync.sh" \
+  "$DATA/usr/libexec/vpn-panel/xray-outbound-migrate.sh" \
   "$ROOT/control/postinst" "$ROOT/control/prerm" "$ROOT/control/postrm" \
   "$ROOT/build.sh" "$ROOT/tools/vercmp.sh" "$ROOT/tools/mkfeed.sh" "$ROOT/tools/fetch-clients.sh"
 do
@@ -258,6 +260,9 @@ if [ -x "$ROOT/tests/vps-sync.sh" ]; then
 fi
 if [ -x "$ROOT/tests/cardinal-v2.sh" ]; then
   "$ROOT/tests/cardinal-v2.sh" || { echo "ERROR: Cardinal v2 tests failed" >&2; exit 1; }
+fi
+if [ -x "$ROOT/tests/xray-vless.sh" ]; then
+  "$ROOT/tests/xray-vless.sh" || { echo "ERROR: Xray VLESS tests failed" >&2; exit 1; }
 fi
 
 echo "Built $FEED/$IPK_NAME"

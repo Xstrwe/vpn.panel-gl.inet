@@ -567,9 +567,10 @@ cat > "$TMP/base.json" <<'JSON'
 JSON
 if "$SH" mergecfg socks "$TMP/base.json" "$D/socks.json" "$TMP/out.socks.json" >/dev/null 2>&1 \
    && [ "$(jq -r '.outbounds[] | select(.tag=="proxy") | .protocol' "$TMP/out.socks.json")" = socks ] \
-   && [ "$(jq -r '.outbounds[] | select(.tag=="proxy") | .settings.servers[0].address' "$TMP/out.socks.json")" = 192.0.2.80 ] \
-   && [ "$(jq -r '.outbounds[] | select(.tag=="proxy") | .settings.servers[0].port' "$TMP/out.socks.json")" = 1080 ] \
-   && [ "$(jq -r '.outbounds[] | select(.tag=="proxy") | .settings.servers[0].users[0].user' "$TMP/out.socks.json")" = alice ] \
+   && [ "$(jq -r '.outbounds[] | select(.tag=="proxy") | .settings.address' "$TMP/out.socks.json")" = 192.0.2.80 ] \
+   && [ "$(jq -r '.outbounds[] | select(.tag=="proxy") | .settings.port' "$TMP/out.socks.json")" = 1080 ] \
+   && [ "$(jq -r '.outbounds[] | select(.tag=="proxy") | .settings.user' "$TMP/out.socks.json")" = alice ] \
+   && [ "$(jq -r '.outbounds[] | select(.tag=="proxy") | .settings | has("servers")' "$TMP/out.socks.json")" = false ] \
    && [ "$(jq -r '.outbounds[] | select(.tag=="proxy") | .streamSettings.sockopt.mark' "$TMP/out.socks.json")" = 255 ] \
    && [ "$(jq -r '.inbounds[] | select(.tag=="socks") | .port' "$TMP/out.socks.json")" = 10808 ]; then
 	ok "mergecfg socks builds a marked socks outbound and keeps inbounds"
@@ -579,7 +580,7 @@ fi
 # socks without auth: no users array
 jq '{address,port,user:"",pass:""}' "$D/socks.json" > "$TMP/socks.nouser.json"
 if "$SH" mergecfg socks "$TMP/base.json" "$TMP/socks.nouser.json" "$TMP/out.socks2.json" >/dev/null 2>&1 \
-   && [ "$(jq -r '.outbounds[] | select(.tag=="proxy") | .settings.servers[0] | has("users")' "$TMP/out.socks2.json")" = false ]; then
+   && [ "$(jq -r '.outbounds[] | select(.tag=="proxy") | .settings | has("user")' "$TMP/out.socks2.json")" = false ]; then
 	ok "mergecfg socks omits users when login is empty"
 else
 	bad "mergecfg socks without auth"

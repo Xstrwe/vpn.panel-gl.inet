@@ -401,6 +401,25 @@ store_vless(){
   case "$L" in vless://*) ;; *) err "The link must start with vless://";; esac
   printf '%s\n' "$L" > $D/link.txt
 }
+# Read the VLESS outbound from config.json. Accepts the flat settings written
+# for Xray 26.12.22 and the older settings.vnext form.
+vless_show(){
+  [ -s "$D/config.json" ] || { echo '{}'; return 0; }
+  jq -c '
+    def ob: ([.outbounds[]? | select(.protocol=="vless")][0] // {});
+    def s: (ob.settings // {});
+    def node: (s.vnext[0] // {});
+    def user: (node.users[0] // {});
+    {
+      address: (s.address // node.address // ""),
+      port: (s.port // node.port // 0),
+      id: (s.id // user.id // ""),
+      encryption: (s.encryption // user.encryption // ""),
+      flow: (s.flow // user.flow // ""),
+      schema: (if (s.vnext|type)=="array" then "vnext" elif (s.address // "") != "" then "flat" else "" end)
+    }
+  ' "$D/config.json" 2>/dev/null || echo '{}'
+}
 store_hy2(){
   L=$(cat "$1" | tr -d '\r\n ')
   printf '%s\n' "$L" > /tmp/hy2.link
@@ -729,11 +748,11 @@ merge_proxy_cfg(){
       def server:
         {address:$s[0].address, port:($s[0].port|tonumber)} as $b
         | if (($s[0].user//"")!="" or ($s[0].pass//"")!="")
-          then $b + {users:[{user:($s[0].user//""), pass:($s[0].pass//"")}]}
+          then $b + {user:($s[0].user//""), pass:($s[0].pass//"")}
           else $b end;
       (.outbounds[] | select(.tag=="proxy")) |= {
         tag:"proxy", protocol:"socks",
-        settings:{servers:[server]},
+        settings:server,
         streamSettings:{sockopt:{mark:255}}
       }
     ' "$2" > "$4" || err "jq"
@@ -742,7 +761,7 @@ merge_proxy_cfg(){
       def server:
         {address:$s[0].address, port:($s[0].port|tonumber)} as $b
         | if (($s[0].user//"")!="" or ($s[0].pass//"")!="")
-          then $b + {users:[{user:($s[0].user//""), pass:($s[0].pass//"")}]}
+          then $b + {user:($s[0].user//""), pass:($s[0].pass//"")}
           else $b end;
       def stream:
         {sockopt:{mark:255}} +
@@ -754,7 +773,7 @@ merge_proxy_cfg(){
          else {} end);
       (.outbounds[] | select(.tag=="proxy")) |= {
         tag:"proxy", protocol:"http",
-        settings:{servers:[server]},
+        settings:server,
         streamSettings:stream
       }
       | .outbounds += [
@@ -1296,6 +1315,7 @@ case "$1" in
 save) store_vless "$2"; vpn_off && SAVE_ONLY=1; gen $D/link.txt "$MODE" vless;;
 hy2save) vpn_off && SAVE_ONLY=1; native_switch hy2 "$2";;
 naive-show) naive_show;;
+vless-show) vless_show;;
 naivesave)
   [ -x "$NAIVE_BIN" ] || err "Install naive first: /usr/libexec/vpn-panel/install-naive.sh"
   vpn_off && SAVE_ONLY=1; native_switch naive "$2";;
