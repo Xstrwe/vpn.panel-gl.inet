@@ -2,26 +2,42 @@
 # VPS protocol sync client for vpn.panel-gl.inet.
 #   poll    one check: GET /state, maybe switch, POST /ack, write status
 #   daemon  loop poll every INTERVAL_SEC
+#   reset   clear the IP-block flag and failover cycle, then poll
 #
 # OpenWrt / BusyBox ash. Uses curl and jq (package dependencies).
 # Never turns the VPN on: a switch happens only while a managed protocol
 # is already running. Manual "Выключить" is left alone.
+#
+# Coordinator HTTPS can fall back to curl --resolve when DNS fails (exit 6),
+# using RESOLVE_IP, the cached remote IP, or /etc/xray/server_ip.
+# Each protocol gets ATTEMPTS_PER_PROTOCOL connection/health tries before
+# the next configured protocol in the failover order is tried.
 
 CONF=${VPS_SYNC_CONF:-/etc/panel/vps-sync.conf}
 STATUS=${VPS_SYNC_STATUS:-/tmp/vpn-sync-status.json}
 EPOCHF=${VPS_SYNC_EPOCH:-/tmp/vpn-sync-applied-epoch}
 LOCK=${VPS_SYNC_LOCK:-/tmp/vpn-sync.lock}
+FAILOVER=${VPS_SYNC_FAILOVER:-/tmp/vpn-sync-failover.json}
+HOSTIPF=${VPS_SYNC_HOST_IP:-/tmp/vpn-sync-host-ip}
 VPN_SH=${VPS_SYNC_VPN_SH:-${VLESS_SH:-/etc/panel/vpn.sh}}
 D=${VLESS_PANEL_DIR:-/etc/xray}
 HYD=${VLESS_HYSTERIA_DIR:-/etc/hysteria}
 NAD=${VLESS_NAIVE_DIR:-/etc/naive}
 OCD=${VLESS_OC_DIR:-/etc/openconnect}
 CURL_BIN=${VPS_SYNC_CURL:-curl}
+SERVER_IPF=${VPS_SYNC_SERVER_IP:-$D/server_ip}
+ATTEMPTS_PER_PROTOCOL=${VPS_SYNC_ATTEMPTS:-3}
+ATTEMPT_PAUSE=${VPS_SYNC_ATTEMPT_PAUSE:-1}
 
 ENABLED=0
 BASE_URL=
 TOKEN=
 INTERVAL_SEC=60
+RESOLVE_IP=
+IP_BLOCKED=false
+FAILED_JSON='[]'
+COORD_HOST=
+COORD_PORT=
 
 unquote() {
 	_v=$1
@@ -42,11 +58,22 @@ clamp_interval() {
 	printf '%s' "$_i"
 }
 
+clamp_attempts() {
+	_i=$1
+	case "$_i" in
+		''|*[!0-9]*) _i=3 ;;
+	esac
+	[ "$_i" -lt 1 ] && _i=1
+	[ "$_i" -gt 10 ] && _i=10
+	printf '%s' "$_i"
+}
+
 load_conf() {
 	ENABLED=0
 	BASE_URL=
 	TOKEN=
 	INTERVAL_SEC=60
+	RESOLVE_IP=
 	[ -f "$CONF" ] || return 0
 	while IFS= read -r _ln || [ -n "$_ln" ]; do
 		case "$_ln" in
@@ -55,12 +82,14 @@ load_conf() {
 			BASE_URL=*) BASE_URL=$(unquote "${_ln#BASE_URL=}") ;;
 			TOKEN=*) TOKEN=$(unquote "${_ln#TOKEN=}") ;;
 			INTERVAL_SEC=*) INTERVAL_SEC=$(unquote "${_ln#INTERVAL_SEC=}") ;;
+			RESOLVE_IP=*) RESOLVE_IP=$(unquote "${_ln#RESOLVE_IP=}") ;;
 		esac
 	done < "$CONF"
 	[ "$ENABLED" = 1 ] || ENABLED=0
 	INTERVAL_SEC=$(clamp_interval "$INTERVAL_SEC")
 	BASE_URL=$(printf '%s' "$BASE_URL" | tr -d '\r\n\t ')
 	BASE_URL=${BASE_URL%/}
+	RESOLVE_IP=$(printf '%s' "$RESOLVE_IP" | tr -d '\r\n\t ')
 }
 
 now_iso() {
@@ -69,6 +98,76 @@ now_iso() {
 
 json_str() {
 	jq -Rn --arg v "$1" '$v'
+}
+
+is_ipv4() {
+	printf '%s' "$1" | grep -Eq '^([0-9]{1,3}\.){3}[0-9]{1,3}$'
+}
+
+read_ip_file() {
+	_f=$1
+	_ip=$(tr -d '\r\n\t ' < "$_f" 2>/dev/null)
+	if is_ipv4 "$_ip"; then
+		printf '%s' "$_ip"
+		return 0
+	fi
+	return 1
+}
+
+parse_coord_host() {
+	COORD_HOST=
+	COORD_PORT=
+	_u=$BASE_URL
+	case "$_u" in
+		https://*) _rest=${_u#https://}; _def=443 ;;
+		http://*) _rest=${_u#http://}; _def=80 ;;
+		*) return 1 ;;
+	esac
+	_rest=${_rest%%/*}
+	_rest=${_rest%%\?*}
+	case "$_rest" in
+		\[*\]:*)
+			COORD_HOST=${_rest%%]*}; COORD_HOST=${COORD_HOST#[}
+			COORD_PORT=${_rest##*:}
+			;;
+		\[*\])
+			COORD_HOST=${_rest#[}; COORD_HOST=${COORD_HOST%]}
+			COORD_PORT=$_def
+			;;
+		*:*)
+			COORD_HOST=${_rest%:*}
+			COORD_PORT=${_rest##*:}
+			;;
+		*)
+			COORD_HOST=$_rest
+			COORD_PORT=$_def
+			;;
+	esac
+	case "$COORD_PORT" in
+		''|*[!0-9]*) COORD_PORT=$_def ;;
+	esac
+	[ -n "$COORD_HOST" ]
+}
+
+pick_resolve_ip() {
+	if is_ipv4 "$RESOLVE_IP"; then
+		printf '%s' "$RESOLVE_IP"
+		return 0
+	fi
+	if read_ip_file "$HOSTIPF"; then
+		return 0
+	fi
+	if read_ip_file "$SERVER_IPF"; then
+		return 0
+	fi
+	return 1
+}
+
+cache_remote_ip() {
+	_ip=$1
+	is_ipv4 "$_ip" || return 0
+	umask 077
+	printf '%s\n' "$_ip" > "$HOSTIPF" 2>/dev/null || true
 }
 
 write_status() {
@@ -100,6 +199,8 @@ write_status() {
 		--argjson router "${_rt:-null}" \
 		--argjson hidemefi "${_hm:-null}" \
 		--arg error "$_err" \
+		--argjson ip_blocked "${IP_BLOCKED:-false}" \
+		--argjson failed_protocols "${FAILED_JSON:-[]}" \
 		'{
 			ok:$ok,
 			checked_at:$checked_at,
@@ -113,9 +214,11 @@ write_status() {
 				p95_ms:(if $p95_ms=="" then null else ($p95_ms|tonumber? // $p95_ms) end)
 			},
 			clients:{router:$router,hidemefi:$hidemefi},
-			error:$error
+			error:$error,
+			ip_blocked:$ip_blocked,
+			failed_protocols:$failed_protocols
 		}' > "$_tmp" 2>/dev/null || {
-		printf '{"ok":false,"checked_at":"%s","active_protocol":"","remote_protocol":"","epoch":null,"reason":"","iat":{"state":"","median_ms":null,"p95_ms":null},"clients":{"router":null,"hidemefi":null},"error":"status write failed"}\n' "$(now_iso)" > "$_tmp"
+		printf '{"ok":false,"checked_at":"%s","active_protocol":"","remote_protocol":"","epoch":null,"reason":"","iat":{"state":"","median_ms":null,"p95_ms":null},"clients":{"router":null,"hidemefi":null},"error":"status write failed","ip_blocked":false,"failed_protocols":[]}\n' "$(now_iso)" > "$_tmp"
 	}
 	mv "$_tmp" "$STATUS"
 }
@@ -210,26 +313,73 @@ target_ready() {
 	return 0
 }
 
-curl_auth() {
-	# $1 method, $2 url, $3 optional body file, $4 output file
+health_ok() {
+	if [ -n "${VPS_SYNC_HEALTH:-}" ]; then
+		sh "$VPS_SYNC_HEALTH"
+		return $?
+	fi
+	_h=$("$VPN_SH" health 2>/dev/null) || _h=
+	[ "$_h" = ok ]
+}
+
+curl_once() {
+	# $1 method, $2 url, $3 optional body file, $4 output file, $5 optional --resolve spec
 	_hf=$LOCK.hdr.$$
+	_ipf=$LOCK.rip.$$
 	umask 077
 	printf 'Authorization: Bearer %s\n' "$TOKEN" > "$_hf"
+	_resolve=
+	[ -n "${5:-}" ] && _resolve=$5
 	if [ "$1" = POST ]; then
-		"$CURL_BIN" -fsS --max-time 20 -X POST \
-			-H "Content-Type: application/json" \
-			-H @"$_hf" \
-			--data-binary @"$3" \
-			-o "$4" "$2"
-		_rc=$?
+		if [ -n "$_resolve" ]; then
+			"$CURL_BIN" -fsS --max-time 20 -X POST \
+				--resolve "$_resolve" \
+				-H "Content-Type: application/json" \
+				-H @"$_hf" \
+				--data-binary @"$3" \
+				-o "$4" -w '%{remote_ip}' "$2" > "$_ipf"
+			_rc=$?
+		else
+			"$CURL_BIN" -fsS --max-time 20 -X POST \
+				-H "Content-Type: application/json" \
+				-H @"$_hf" \
+				--data-binary @"$3" \
+				-o "$4" -w '%{remote_ip}' "$2" > "$_ipf"
+			_rc=$?
+		fi
 	else
-		"$CURL_BIN" -fsS --max-time 20 \
-			-H @"$_hf" \
-			-o "$4" "$2"
-		_rc=$?
+		if [ -n "$_resolve" ]; then
+			"$CURL_BIN" -fsS --max-time 20 \
+				--resolve "$_resolve" \
+				-H @"$_hf" \
+				-o "$4" -w '%{remote_ip}' "$2" > "$_ipf"
+			_rc=$?
+		else
+			"$CURL_BIN" -fsS --max-time 20 \
+				-H @"$_hf" \
+				-o "$4" -w '%{remote_ip}' "$2" > "$_ipf"
+			_rc=$?
+		fi
 	fi
-	rm -f "$_hf"
+	if [ "$_rc" -eq 0 ]; then
+		cache_remote_ip "$(tr -d '\r\n\t ' < "$_ipf" 2>/dev/null)"
+	fi
+	rm -f "$_hf" "$_ipf"
 	return $_rc
+}
+
+curl_auth() {
+	# $1 method, $2 url, $3 optional body file, $4 output file
+	curl_once "$1" "$2" "$3" "$4" ""
+	_rc=$?
+	[ "$_rc" -eq 0 ] && return 0
+	# curl exit 6: Could not resolve host. Retry with --resolve so a DNS
+	# failure after leaving VLESS does not hide the coordinator.
+	[ "$_rc" -eq 6 ] || return $_rc
+	parse_coord_host || return 6
+	_rip=$(pick_resolve_ip) || return 6
+	curl_once "$1" "$2" "$3" "$4" "${COORD_HOST}:${COORD_PORT}:${_rip}"
+	return $?
 }
 
 jqr() {
@@ -258,34 +408,187 @@ send_ack() {
 }
 
 applied_ok() {
-	_want=$1
+	_awant=$1
 	load_vpn_status
-	[ "$CUR_PROTO" = "$_want" ] && [ "$ACTIVE_UP" = 1 ]
+	[ "$CUR_PROTO" = "$_awant" ] && [ "$ACTIVE_UP" = 1 ]
 }
 
 do_switch() {
-	_from=$1
-	_to=$2
-	_out=$("$VPN_SH" proto "$_to" 2>&1) || {
+	_sfrom=$1
+	_sto=$2
+	_sout=$("$VPN_SH" proto "$_sto" 2>&1) || {
 		# vpn.sh already rolls back on a failed start; restore the previous
 		# protocol again if the active service is not the one we left.
-		if ! applied_ok "$_from"; then
-			"$VPN_SH" proto "$_from" >/dev/null 2>&1 || true
+		if ! applied_ok "$_sfrom"; then
+			"$VPN_SH" proto "$_sfrom" >/dev/null 2>&1 || true
 		fi
-		printf '%s' "$_out" | tr '\n' ' ' | sed 's/[[:space:]]*$//'
+		printf '%s' "$_sout" | tr '\n' ' ' | sed 's/[[:space:]]*$//'
 		return 1
 	}
-	if ! applied_ok "$_to"; then
-		"$VPN_SH" proto "$_from" >/dev/null 2>&1 || true
+	if ! applied_ok "$_sto"; then
+		"$VPN_SH" proto "$_sfrom" >/dev/null 2>&1 || true
 		echo "target service did not stay running"
 		return 1
 	fi
 	return 0
 }
 
+write_failover() {
+	_tmp=$FAILOVER.tmp.$$
+	umask 077
+	jq -n --argjson failed "${FAILED_JSON:-[]}" \
+		'{failed_protocols:$failed}' > "$_tmp" 2>/dev/null || \
+		printf '{"failed_protocols":[]}\n' > "$_tmp"
+	mv "$_tmp" "$FAILOVER"
+}
+
+load_failover() {
+	FAILED_JSON='[]'
+	if [ -s "$FAILOVER" ] && jq -e . "$FAILOVER" >/dev/null 2>&1; then
+		FAILED_JSON=$(jq -c '.failed_protocols // []' "$FAILOVER" 2>/dev/null || echo '[]')
+	fi
+	case "$FAILED_JSON" in
+		\[*\]) ;;
+		*) FAILED_JSON='[]' ;;
+	esac
+}
+
+mark_failed() {
+	_p=$1
+	_fj=$LOCK.failed.$$
+	printf '%s\n' "$FAILED_JSON" > "$_fj"
+	FAILED_JSON=$(jq -c --arg p "$_p" 'if index($p) then . else . + [$p] end' "$_fj" 2>/dev/null || printf '%s' "$FAILED_JSON")
+	rm -f "$_fj"
+	case "$FAILED_JSON" in
+		\[*\]) ;;
+		*) FAILED_JSON='[]' ;;
+	esac
+	write_failover
+}
+
+clear_block_state() {
+	IP_BLOCKED=false
+	FAILED_JSON='[]'
+	rm -f "$FAILOVER"
+}
+
+set_blocked() {
+	IP_BLOCKED=true
+	write_failover
+}
+
+pause_attempt() {
+	_p=$ATTEMPT_PAUSE
+	case "$_p" in
+		''|*[!0-9]*) _p=0 ;;
+	esac
+	[ "$_p" -gt 0 ] && sleep "$_p"
+}
+
+# Try one local protocol up to ATTEMPTS_PER_PROTOCOL times.
+# Success = service is the active protocol and health is ok.
+try_protocol() {
+	_twant=$1
+	_tfrom=$2
+	_tn=0
+	_tmax=$(clamp_attempts "$ATTEMPTS_PER_PROTOCOL")
+	while [ "$_tn" -lt "$_tmax" ]; do
+		_tn=$((_tn+1))
+		load_vpn_status
+		if [ "$CUR_PROTO" != "$_twant" ]; then
+			if do_switch "$CUR_PROTO" "$_twant"; then
+				:
+			else
+				[ "$_tn" -lt "$_tmax" ] && pause_attempt
+				continue
+			fi
+		fi
+		if applied_ok "$_twant" && health_ok; then
+			return 0
+		fi
+		[ "$_tn" -lt "$_tmax" ] && pause_attempt
+	done
+	# Leave the router on the protocol we started from when this target failed.
+	load_vpn_status
+	if [ -n "$_tfrom" ] && [ "$CUR_PROTO" != "$_tfrom" ]; then
+		"$VPN_SH" proto "$_tfrom" >/dev/null 2>&1 || true
+	fi
+	return 1
+}
+
+# Space-separated remote protocol names from coordinator order, then defaults.
+build_order() {
+	_rawf=$1
+	_ord=
+	if [ -n "$_rawf" ] && [ -f "$_rawf" ]; then
+		_ord=$(jq -r '.order[]? // empty' "$_rawf" 2>/dev/null | tr '\n' ' ')
+	fi
+	_ord=$(printf '%s' "$_ord" | tr -s ' ')
+	[ -n "$_ord" ] || _ord='naive vless hysteria2 openconnect'
+	printf '%s' "$_ord"
+}
+
+# Rotate order so the coordinator protocol is tried first.
+rotate_order() {
+	_ord=$1
+	_first=$2
+	_out=
+	_seen=0
+	_found=0
+	for _p in $_ord; do
+		[ "$_p" = "$_first" ] && { _seen=1; _found=1; }
+		[ "$_seen" = 1 ] && _out="$_out $_p"
+	done
+	for _p in $_ord; do
+		[ "$_p" = "$_first" ] && break
+		_out="$_out $_p"
+	done
+	if [ "$_found" != 1 ] && [ -n "$_first" ]; then
+		_out="$_first $_out"
+	fi
+	printf '%s' "$_out" | sed 's/^ //'
+}
+
+load_prev_block() {
+	IP_BLOCKED=false
+	if [ -s "$STATUS" ] && jq -e . "$STATUS" >/dev/null 2>&1; then
+		if [ "$(jq -r '.ip_blocked // false' "$STATUS" 2>/dev/null)" = true ]; then
+			IP_BLOCKED=true
+		fi
+		_pf=$(jq -c '.failed_protocols // []' "$STATUS" 2>/dev/null || echo '[]')
+		case "$_pf" in
+			\[*\]) FAILED_JSON=$_pf ;;
+		esac
+	fi
+}
+
+configured_order() {
+	_ord=$1
+	_out=
+	for _rp in $_ord; do
+		_lp=$(to_local "$_rp")
+		[ -n "$_lp" ] || continue
+		target_ready "$_lp" || continue
+		_out="$_out $_rp"
+	done
+	printf '%s' "$_out" | sed 's/^ //'
+}
+
+do_reset() {
+	clear_block_state
+	if [ -s "$STATUS" ] && jq -e . "$STATUS" >/dev/null 2>&1; then
+		_tmp=$STATUS.tmp.$$
+		jq -c '.ip_blocked=false | .failed_protocols=[]' "$STATUS" > "$_tmp" 2>/dev/null && mv "$_tmp" "$STATUS"
+		rm -f "$_tmp"
+	fi
+	do_poll manual
+}
+
 do_poll() {
 	_mode=$1
 	load_conf
+	load_failover
+	load_prev_block
 	_act=
 	_rem=
 	_ep=
@@ -295,6 +598,7 @@ do_poll() {
 	_p95=
 	_rt=null
 	_hm=null
+	_coord_blocked=false
 
 	if ! have_creds; then
 		write_status false "coordinator URL or token is not set" "" "" "" "" "" "" "" null null
@@ -321,6 +625,8 @@ do_poll() {
 	_p95=$(jqr '.iat.p95_ms // empty' "$_raw")
 	_rt=$(jq -c '.clients.router // null' "$_raw" 2>/dev/null || echo null)
 	_hm=$(jq -c '.clients.hidemefi // null' "$_raw" 2>/dev/null || echo null)
+	_coord_blocked=$(jq -r '.ip_blocked // false' "$_raw" 2>/dev/null || echo false)
+	_order=$(build_order "$_raw")
 	rm -f "$_raw"
 
 	case "$_ep" in
@@ -363,29 +669,62 @@ do_poll() {
 	if [ "$CUR_PROTO" != "$_local" ]; then
 		_need=1
 	fi
+	# Recheck health even when the coordinator epoch did not move.
+	if ! health_ok; then
+		_need=1
+	fi
 
-	if [ "$_need" = 1 ] && [ "$CUR_PROTO" != "$_local" ]; then
-		if ! target_ready "$_local"; then
+	_start=$CUR_PROTO
+	_ok_local=
+	if [ "$_need" = 1 ]; then
+		FAILED_JSON='[]'
+		write_failover
+		_try=$(configured_order "$(rotate_order "$_order" "$_rem")")
+		if [ -z "$_try" ]; then
 			write_status false "target protocol is not installed or configured" "$_act" "$_rem" "$_ep" "$_rs" "$_iat" "$_med" "$_p95" "$_rt" "$_hm"
 			return 1
 		fi
-		_prev=$CUR_PROTO
-		_swerr=$(do_switch "$_prev" "$_local") || {
+		for _rp in $_try; do
+			_lp=$(to_local "$_rp")
+			[ -n "$_lp" ] || continue
+			if try_protocol "$_lp" "$_start"; then
+				_ok_local=$_lp
+				break
+			fi
+			mark_failed "$_rp"
+			load_vpn_status
+			_start=$CUR_PROTO
+		done
+		if [ -z "$_ok_local" ]; then
 			load_vpn_status
 			_act=$(to_remote "$CUR_PROTO")
-			write_status false "${_swerr:-switch failed}" "$_act" "$_rem" "$_ep" "$_rs" "$_iat" "$_med" "$_p95" "$_rt" "$_hm"
+			set_blocked
+			write_status false "no protocol passed health after ${ATTEMPTS_PER_PROTOCOL} attempts" "$_act" "$_rem" "$_ep" "$_rs" "$_iat" "$_med" "$_p95" "$_rt" "$_hm"
 			return 1
-		}
+		fi
+	else
+		_ok_local=$CUR_PROTO
 	fi
 
 	load_vpn_status
 	_act=$(to_remote "$CUR_PROTO")
-	if [ "$CUR_PROTO" != "$_local" ]; then
+	if [ -n "$_ok_local" ] && applied_ok "$_ok_local" && health_ok; then
+		# A working protocol clears the IP-block warning even if the
+		# coordinator still reports ip_blocked.
+		clear_block_state
+	elif [ "$_coord_blocked" = true ]; then
+		set_blocked
+	fi
+
+	if ! applied_ok "$CUR_PROTO" || ! health_ok; then
+		if [ "$_coord_blocked" = true ]; then
+			set_blocked
+		fi
 		write_status false "router is not on the coordinator protocol" "$_act" "$_rem" "$_ep" "$_rs" "$_iat" "$_med" "$_p95" "$_rt" "$_hm"
 		return 1
 	fi
 
-	if ! send_ack "$_rem" "$_ep"; then
+	if ! send_ack "$_act" "$_ep"; then
 		write_status false "ack failed" "$_act" "$_rem" "$_ep" "$_rs" "$_iat" "$_med" "$_p95" "$_rt" "$_hm"
 		return 1
 	fi
@@ -411,6 +750,9 @@ case "${1:-}" in
 	poll)
 		with_lock do_poll manual
 		;;
+	reset)
+		with_lock do_reset
+		;;
 	daemon)
 		load_conf
 		while :; do
@@ -422,7 +764,7 @@ case "${1:-}" in
 		done
 		;;
 	*)
-		echo "usage: $0 poll|daemon" >&2
+		echo "usage: $0 poll|daemon|reset" >&2
 		exit 1
 		;;
 esac

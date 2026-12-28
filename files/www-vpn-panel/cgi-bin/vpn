@@ -31,7 +31,7 @@ vps_clamp(){
   printf '%s' "$_i"
 }
 vps_load(){
-  VPS_EN=0; VPS_URL=; VPS_TOK=; VPS_INT=60
+  VPS_EN=0; VPS_URL=; VPS_TOK=; VPS_INT=60; VPS_RIP=
   [ -f "$VPS_CONF" ] || return 0
   while IFS= read -r _ln || [ -n "$_ln" ]; do
     case "$_ln" in
@@ -40,11 +40,13 @@ vps_load(){
       BASE_URL=*) VPS_URL=$(vps_unquote "${_ln#BASE_URL=}");;
       TOKEN=*) VPS_TOK=$(vps_unquote "${_ln#TOKEN=}");;
       INTERVAL_SEC=*) VPS_INT=$(vps_unquote "${_ln#INTERVAL_SEC=}");;
+      RESOLVE_IP=*) VPS_RIP=$(vps_unquote "${_ln#RESOLVE_IP=}");;
     esac
   done < "$VPS_CONF"
   [ "$VPS_EN" = 1 ] || VPS_EN=0
   VPS_INT=$(vps_clamp "$VPS_INT")
   VPS_URL=$(printf '%s' "$VPS_URL" | tr -d '\r\n\t ')
+  VPS_RIP=$(printf '%s' "$VPS_RIP" | tr -d '\r\n\t ')
 }
 vps_quote(){
   printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"
@@ -57,15 +59,23 @@ vps_write(){
     printf 'BASE_URL=%s\n' "$(vps_quote "$2")"
     printf 'TOKEN=%s\n' "$(vps_quote "$3")"
     printf 'INTERVAL_SEC=%s\n' "$4"
+    [ -n "${VPS_RIP:-}" ] && printf 'RESOLVE_IP=%s\n' "$(vps_quote "$VPS_RIP")"
   } > "$VPS_CONF.tmp"
   mv "$VPS_CONF.tmp" "$VPS_CONF"
   chmod 600 "$VPS_CONF"
+}
+vps_clear_block(){
+  rm -f "${VPS_SYNC_FAILOVER:-/tmp/vpn-sync-failover.json}"
+  if [ -s "$VPS_STATUS" ] && jq -e . "$VPS_STATUS" >/dev/null 2>&1; then
+    jq -c '.ip_blocked=false | .failed_protocols=[]' "$VPS_STATUS" > "$VPS_STATUS.tmp" 2>/dev/null && mv "$VPS_STATUS.tmp" "$VPS_STATUS"
+    rm -f "$VPS_STATUS.tmp"
+  fi
 }
 vps_status_json(){
   vps_load
   _ts=false; [ -n "$VPS_TOK" ] && _ts=true
   VPS_TOK=
-  _st='{"ok":false,"checked_at":"","active_protocol":"","remote_protocol":"","epoch":null,"reason":"","iat":{"state":"","median_ms":null,"p95_ms":null},"clients":{"router":null,"hidemefi":null},"error":""}'
+  _st='{"ok":false,"checked_at":"","active_protocol":"","remote_protocol":"","epoch":null,"reason":"","iat":{"state":"","median_ms":null,"p95_ms":null},"clients":{"router":null,"hidemefi":null},"error":"","ip_blocked":false,"failed_protocols":[]}'
   if [ -s "$VPS_STATUS" ] && jq -e . "$VPS_STATUS" >/dev/null 2>&1; then
     _st=$(jq -c 'del(.token,.TOKEN)' "$VPS_STATUS" 2>/dev/null || printf '%s' "$_st")
   fi
@@ -312,6 +322,17 @@ if [ "$REQUEST_METHOD" = POST ] && [ "$QUERY_STRING" = vps_sync_check ]; then
   vps_status_json
   exit 0
 fi
+if [ "$REQUEST_METHOD" = POST ] && [ "$QUERY_STRING" = vps_sync_reset ]; then
+  echo "Content-Type: application/json; charset=utf-8"
+  echo "Cache-Control: no-store"
+  echo
+  vps_clear_block
+  if [ -x "$VPS_SH" ]; then
+    "$VPS_SH" reset >/dev/null 2>&1 || "$VPS_SH" poll >/dev/null 2>&1 || true
+  fi
+  vps_status_json
+  exit 0
+fi
 if [ "$REQUEST_METHOD" = POST ] && [ "$QUERY_STRING" = install ]; then
   POST=$(head -c "${CONTENT_LENGTH:-0}")
   echo "Content-Type: text/plain; charset=utf-8"
@@ -363,7 +384,7 @@ YouTube: $([ "$Y" = 200 ] && echo открывается || echo "код $Y")"
       set -- $R
       if [ "${2%.*}" -gt 100000 ] 2>/dev/null; then MSG="Скорость ($PNX): $(awk "BEGIN{printf \"%.1f\", $1*8/1000000}") Мбит/с (скачано $(awk "BEGIN{printf \"%.1f\", $2/1048576}") МБ)"
       else MSG="Скорость: не удалось измерить ❌"; fi;;
-    proto) MSG=$($V proto "$(fld proto)" 2>&1);;
+    proto) MSG=$($V proto "$(fld proto)" 2>&1); vps_clear_block;;
     naivesave|naiveupdate)
       # Naive card: fields -> key=value file (0600, never on a command line) -> vpn.sh naivesave.
       umask 077
@@ -663,6 +684,10 @@ svg.i{width:18px;height:18px;flex:none;fill:none;stroke:currentColor;stroke-widt
 .banner>svg.i{width:22px;height:22px;margin-top:1px;color:var(--err)}
 .banner .why{color:var(--err);font-weight:700;font-size:13.5px;letter-spacing:.01em;white-space:pre-wrap}
 .banner .how{color:#0a6a37;font-weight:600;font-size:13px;letter-spacing:.01em;white-space:pre-wrap;margin-top:8px}
+.ipblock{display:block;margin:0 0 18px;padding:28px 22px 24px;border-radius:22px;background:#c41212;color:#fff;border:4px solid #7a0909;box-shadow:0 18px 36px -16px rgba(160,10,10,.85)}
+.ipblock h2{margin:0 0 10px;font-size:32px;line-height:1.15;font-weight:800;letter-spacing:.02em;color:#fff;text-transform:uppercase}
+.ipblock p{margin:0 0 18px;font-size:18px;line-height:1.4;font-weight:650;color:#fff}
+.ipblock button{height:52px;padding:0 24px;font-size:17px;font-weight:750;color:#c41212;background:#fff;background-image:none;box-shadow:0 1px 0 rgba(255,255,255,.4) inset,0 8px 16px -8px rgba(0,0,0,.35)}
 #status table,#status tbody{display:block;width:100%;border:0;border-collapse:collapse}
 #status tr{display:grid;grid-template-columns:minmax(0,1fr);gap:8px;padding:14px 0;border-top:1px solid var(--line)}
 #status tr:first-child{border-top:0;padding-top:10px}
@@ -804,6 +829,8 @@ button.pwt,button.advbtn{height:42px}
 .btns button{flex:0 1 auto}
 .modef>button{width:auto}
 .acts button{height:42px;min-height:0;padding-top:0;padding-bottom:0;white-space:nowrap}
+.ipblock h2{font-size:36px}
+.ipblock p{font-size:20px}
 .advbox{position:absolute;top:calc(100% + 10px);left:0;right:auto;bottom:auto;width:min(470px,calc(100vw - 48px));max-height:min(700px,calc(100vh - 56px));overflow:auto;transform-origin:top left}
 .vpn .pf.nv{grid-template-columns:1fr 1fr}
 .advpop{grid-column:auto}
@@ -835,6 +862,13 @@ button:active,button:active:hover{transform:none!important}
 </style></head><body>
 <header class=top><span class=logo><svg class=i aria-hidden=true><use href=#i-shield /></svg></span><div><h1>VPN-панель</h1><p>vpn.panel-gl.inet</p></div></header>
 HTML
+IPBLOCK=0
+if [ -s "$VPS_STATUS" ] && jq -e . "$VPS_STATUS" >/dev/null 2>&1; then
+  [ "$(jq -r '.ip_blocked // false' "$VPS_STATUS" 2>/dev/null)" = true ] && IPBLOCK=1
+fi
+if [ "$IPBLOCK" = 1 ]; then
+  echo "<div class=ipblock id=ipblock role=alert><h2>ВОЗМОЖНА ПОЛНАЯ БЛОКИРОВКА ПО IP</h2><p>Ни один протокол не заработал после 3 попыток подключения на каждый. Проверьте доступность IP сервера.</p><button type=button id=ipblock-retry>Повторить проверку</button></div>"
+fi
 if [ -n "$WHY" ]; then
   echo "<div class=banner><svg class=i aria-hidden=true><use href=#i-alert /></svg><div><div class=why>$(printf '%s' "$WHY" | esc)</div><div class=how>$(printf '%s' "$HOW" | esc)</div></div></div>"
 fi
@@ -1048,9 +1082,17 @@ document.querySelectorAll('button.pxclose').forEach(function(b){
   var chk=document.getElementById('vps-check');
   if(chk)chk.addEventListener('click',function(){
     chk.disabled=true;if(msg)msg.textContent='проверяю…';
-    post('vps_sync_check').then(function(j){chk.disabled=false;show(j)}).catch(function(){chk.disabled=false;if(msg)msg.textContent='панель не ответила'});
+    post('vps_sync_check').then(function(j){chk.disabled=false;show(j);if(j&&!!j.ip_blocked!==!!document.getElementById('ipblock'))location.reload()}).catch(function(){chk.disabled=false;if(msg)msg.textContent='панель не ответила'});
   });
   fetch('?vps_sync_status',{cache:'no-store'}).then(parse).then(show).catch(function(){});
+})();
+(function(){
+  var btn=document.getElementById('ipblock-retry');
+  if(!btn)return;
+  btn.addEventListener('click',function(){
+    btn.disabled=true;btn.textContent='проверяю…';
+    fetch('?vps_sync_reset',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:'',cache:'no-store'}).then(function(){location.reload()}).catch(function(){btn.disabled=false;btn.textContent='Повторить проверку'});
+  });
 })();
 document.querySelectorAll('button.pwt').forEach(function(b){
   b.addEventListener('click',function(){
