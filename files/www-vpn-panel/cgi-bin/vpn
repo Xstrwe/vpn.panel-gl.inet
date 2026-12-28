@@ -698,7 +698,6 @@ svg.i{width:18px;height:18px;flex:none;fill:none;stroke:currentColor;stroke-widt
 .ipblock-txt{flex:1 1 220px;min-width:0}
 .ipblock h2{margin:0 0 2px;font-size:14px;line-height:1.2;font-weight:800;letter-spacing:.02em;color:#fff;text-transform:uppercase}
 .ipblock p{margin:0;font-size:12.5px;line-height:1.35;font-weight:650;color:#fff}
-.ipblock button{flex:none;height:36px;padding:0 16px;font-size:13.5px;font-weight:750;color:#b10f0f;background:#fff;background-image:none;box-shadow:0 1px 0 rgba(255,255,255,.4) inset,0 8px 16px -8px rgba(0,0,0,.35)}
 #status table,#status tbody{display:block;width:100%;border:0;border-collapse:collapse}
 #status tr{display:grid;grid-template-columns:minmax(0,1fr);gap:8px;padding:14px 0;border-top:1px solid var(--line)}
 #status tr:first-child{border-top:0;padding-top:10px}
@@ -870,14 +869,12 @@ body.ip-blocked .pi-hy,body.ip-blocked .pi-nv,body.ip-blocked .pi-wg,body.ip-blo
 body.ip-blocked button.advbtn{color:var(--azd);background-color:rgba(180,40,36,.09)}
 body.ip-blocked .add{color:var(--azd);border-color:rgba(180,40,36,.5)}
 body.ip-blocked .ifill{background:linear-gradient(90deg,#ef8a84,#c43a32)}
-body.ip-blocked .ipblock button#ipblock-retry{color:#b10f0f;background:#fff;background-image:none;box-shadow:0 1px 0 rgba(255,255,255,.4) inset,0 8px 16px -8px rgba(0,0,0,.35)}
 @media(hover:hover) and (pointer:fine){
 body.ip-blocked button:not(.rb):not(.danger):not(.pxclose):not(.soft):not(.pwt):not(.advbtn):not(.add):not(.ib):not(.advclose):hover{background-color:#d2554c;box-shadow:0 1px 0 rgba(255,255,255,.35) inset,0 12px 20px -8px rgba(180,40,36,.8)}
 body.ip-blocked button.soft:hover,body.ip-blocked button.pwt:hover{background-color:#fff;color:var(--az);box-shadow:0 0 0 1px rgba(180,40,36,.4) inset,0 8px 16px -8px rgba(110,30,26,.3)}
 body.ip-blocked button.danger:hover{color:#9e2b24;background-color:#fdecea;box-shadow:0 0 0 1px rgba(158,43,36,.5) inset,0 8px 16px -8px rgba(158,43,36,.28)}
 body.ip-blocked button.rb:hover:not(:disabled){background-color:rgba(180,40,36,.12);color:var(--azd)}
 body.ip-blocked button.advbtn:hover{background-color:rgba(180,40,36,.16)}
-body.ip-blocked .ipblock button#ipblock-retry:hover{background-color:#fff;color:#b10f0f}
 }
 
 @media(hover:hover) and (pointer:fine){
@@ -902,7 +899,7 @@ button:active,button:active:hover{transform:none!important}
 </style></head><body$BODYATTR>
 HTML
 if [ "$IPBLOCK" = 1 ]; then
-  echo "<div class=ipblock id=ipblock role=alert><div class=ipblock-txt><h2>ВОЗМОЖНА ПОЛНАЯ БЛОКИРОВКА ПО IP</h2><p>Ни один протокол не заработал после 3 попыток подключения на каждый. Проверьте доступность IP сервера.</p></div><button type=button id=ipblock-retry>Повторить проверку</button></div>"
+  echo "<div class=ipblock id=ipblock role=alert><div class=ipblock-txt><h2>ВОЗМОЖНА ПОЛНАЯ БЛОКИРОВКА ПО IP</h2><p>Ни один протокол не заработал после 3 попыток подключения на каждый. Проверьте доступность IP сервера.</p></div></div>"
 fi
 cat <<HTML
 <header class=top><span class=logo><svg class=i aria-hidden=true><use href=#i-shield /></svg></span><div><h1>VPN-панель</h1><p>vpn.panel-gl.inet</p></div></header>
@@ -1125,12 +1122,15 @@ document.querySelectorAll('button.pxclose').forEach(function(b){
   fetch('?vps_sync_status',{cache:'no-store'}).then(parse).then(show).catch(function(){});
 })();
 (function(){
-  var btn=document.getElementById('ipblock-retry');
-  if(!btn)return;
-  btn.addEventListener('click',function(){
-    btn.disabled=true;btn.textContent='проверяю…';
-    fetch('?vps_sync_reset',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:'',cache:'no-store'}).then(function(){location.reload()}).catch(function(){btn.disabled=false;btn.textContent='Повторить проверку'});
-  });
+  if(!document.getElementById('ipblock'))return;
+  function tick(){
+    fetch('?vps_sync_status',{cache:'no-store'}).then(function(r){return r.text()}).then(function(t){
+      var j=JSON.parse(t);
+      if(!j||j.ip_blocked!==true)location.reload();
+      else setTimeout(tick,5000);
+    }).catch(function(){setTimeout(tick,5000)});
+  }
+  setTimeout(tick,5000);
 })();
 document.querySelectorAll('button.pwt').forEach(function(b){
   b.addEventListener('click',function(){

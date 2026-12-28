@@ -452,7 +452,8 @@ htmlb=$(env REQUEST_METHOD=GET VLESS_PANEL_DIR="$D" VLESS_SH="$TMP/vpn.sh" \
   VLESS_AU_LIB="$ROOT/files/usr/libexec/vpn-panel/autoupdate-lib.sh" "$CGI")
 if printf '%s\n' "$htmlb" | grep -q 'ВОЗМОЖНА ПОЛНАЯ БЛОКИРОВКА ПО IP' \
    && printf '%s\n' "$htmlb" | grep -q 'Ни один протокол не заработал после 3 попыток подключения на каждый. Проверьте доступность IP сервера.' \
-   && printf '%s\n' "$htmlb" | grep -q 'Повторить проверку' \
+   && ! printf '%s\n' "$htmlb" | grep -q 'Повторить проверку' \
+   && ! printf '%s\n' "$htmlb" | grep -q 'ipblock-retry' \
    && printf '%s\n' "$htmlb" | grep -q 'class=ipblock' \
    && printf '%s\n' "$htmlb" | grep -q 'class=ipblock-txt' \
    && printf '%s\n' "$htmlb" | grep -q '<body class=ip-blocked>' \
