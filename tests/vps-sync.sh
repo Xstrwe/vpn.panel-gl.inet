@@ -454,11 +454,25 @@ if printf '%s\n' "$htmlb" | grep -q 'ВОЗМОЖНА ПОЛНАЯ БЛОКИР�
    && printf '%s\n' "$htmlb" | grep -q 'Ни один протокол не заработал после 3 попыток подключения на каждый. Проверьте доступность IP сервера.' \
    && printf '%s\n' "$htmlb" | grep -q 'Повторить проверку' \
    && printf '%s\n' "$htmlb" | grep -q 'class=ipblock' \
+   && printf '%s\n' "$htmlb" | grep -q '<body class=ip-blocked>' \
+   && printf '%s\n' "$htmlb" | grep -q 'body.ip-blocked' \
+   && printf '%s\n' "$htmlb" | tr '\n' ' ' | grep -q 'id=ipblock.*<header class=top>' \
    && printf '%s\n' "$htmlb" | grep -q 'Выключить' \
    && printf '%s\n' "$htmlb" | grep -q 'Включить'; then
-  ok "panel shows the huge red IP-block banner and keeps the existing on/off controls"
+  ok "panel pins the IP-block banner in the top bar, turns the page red, and keeps on/off controls"
 else
   bad "ip-block banner missing from panel html"
+fi
+printf '%s\n' '{"ok":true,"ip_blocked":false,"failed_protocols":[]}' > "$TMP/vpn-sync-status-clear.json"
+htmln=$(env REQUEST_METHOD=GET VLESS_PANEL_DIR="$D" VLESS_SH="$TMP/vpn.sh" \
+  VPS_SYNC_CONF="$CONF" VPS_SYNC_STATUS="$TMP/vpn-sync-status-clear.json" \
+  VLESS_AU_LIB="$ROOT/files/usr/libexec/vpn-panel/autoupdate-lib.sh" "$CGI")
+if printf '%s\n' "$htmln" | grep -q '<body>' \
+   && ! printf '%s\n' "$htmln" | grep -q '<body class=ip-blocked>' \
+   && ! printf '%s\n' "$htmln" | grep -q 'id=ipblock'; then
+  ok "cleared ip_blocked returns the normal light panel without the red theme"
+else
+  bad "cleared panel still shows the red IP-block theme"
 fi
 
 # --- recovery: a working protocol clears ip_blocked ---

@@ -14,9 +14,11 @@ Install the VPN clients from the panel. Pre-release.
   `/etc/xray/server_ip` are passed to `curl --resolve` when curl exits with code 6.
 - Each protocol is tried up to 3 times before failover moves to the next configured
   protocol. If every configured protocol fails that cycle, or the coordinator reports
-  `ip_blocked`, the panel shows a red **ВОЗМОЖНА ПОЛНАЯ БЛОКИРОВКА ПО IP** banner with
-  **Повторить проверку**. The warning clears when a protocol passes the health check
-  or the user resets or switches protocol.
+  `ip_blocked`, the panel pins a full-width red **ВОЗМОЖНА ПОЛНАЯ БЛОКИРОВКА ПО IP**
+  bar at the top of the page with **Повторить проверку**, and the existing glass
+  surfaces keep their layout while the background, card borders and accents shift
+  to red tints until the block clears. The warning and red tints disappear when a
+  protocol passes the health check or the user resets or switches protocol.
 
 - New **OpenConnect** protocol (Cisco AnyConnect / ocserv) as its own service:
   `openconnect-client` runs `openconnect` on the tun interface `oc-aurora` with the panel's
