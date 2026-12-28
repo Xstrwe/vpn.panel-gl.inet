@@ -694,10 +694,11 @@ svg.i{width:18px;height:18px;flex:none;fill:none;stroke:currentColor;stroke-widt
 .banner>svg.i{width:22px;height:22px;margin-top:1px;color:var(--err)}
 .banner .why{color:var(--err);font-weight:700;font-size:13.5px;letter-spacing:.01em;white-space:pre-wrap}
 .banner .how{color:#0a6a37;font-weight:600;font-size:13px;letter-spacing:.01em;white-space:pre-wrap;margin-top:8px}
-.ipblock{position:sticky;top:0;z-index:80;display:block;width:100vw;margin:0 0 18px calc(50% - 50vw);padding:22px 18px 20px;border-radius:0;background:#b10f0f;color:#fff;border:0;border-bottom:4px solid #6e0909;box-shadow:0 12px 28px -12px rgba(80,0,0,.7)}
-.ipblock h2{margin:0 0 10px;font-size:32px;line-height:1.15;font-weight:800;letter-spacing:.02em;color:#fff;text-transform:uppercase}
-.ipblock p{margin:0 0 18px;font-size:18px;line-height:1.4;font-weight:650;color:#fff}
-.ipblock button{height:52px;padding:0 24px;font-size:17px;font-weight:750;color:#b10f0f;background:#fff;background-image:none;box-shadow:0 1px 0 rgba(255,255,255,.4) inset,0 8px 16px -8px rgba(0,0,0,.35)}
+.ipblock{position:sticky;top:0;z-index:80;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px 16px;width:100vw;margin:0 0 14px calc(50% - 50vw);padding:12px 16px;border-radius:0;background:#b10f0f;color:#fff;border:0;border-bottom:4px solid #6e0909;box-shadow:0 12px 28px -12px rgba(80,0,0,.7)}
+.ipblock-txt{flex:1 1 220px;min-width:0}
+.ipblock h2{margin:0 0 2px;font-size:14px;line-height:1.2;font-weight:800;letter-spacing:.02em;color:#fff;text-transform:uppercase}
+.ipblock p{margin:0;font-size:12.5px;line-height:1.35;font-weight:650;color:#fff}
+.ipblock button{flex:none;height:36px;padding:0 16px;font-size:13.5px;font-weight:750;color:#b10f0f;background:#fff;background-image:none;box-shadow:0 1px 0 rgba(255,255,255,.4) inset,0 8px 16px -8px rgba(0,0,0,.35)}
 #status table,#status tbody{display:block;width:100%;border:0;border-collapse:collapse}
 #status tr{display:grid;grid-template-columns:minmax(0,1fr);gap:8px;padding:14px 0;border-top:1px solid var(--line)}
 #status tr:first-child{border-top:0;padding-top:10px}
@@ -839,9 +840,9 @@ button.pwt,button.advbtn{height:42px}
 .btns button{flex:0 1 auto}
 .modef>button{width:auto}
 .acts button{height:42px;min-height:0;padding-top:0;padding-bottom:0;white-space:nowrap}
-.ipblock{padding:26px 24px 22px}
-.ipblock h2{font-size:36px}
-.ipblock p{font-size:20px}
+.ipblock{padding:12px 24px;flex-wrap:nowrap}
+.ipblock h2{font-size:16px}
+.ipblock p{font-size:13px}
 .advbox{position:absolute;top:calc(100% + 10px);left:0;right:auto;bottom:auto;width:min(470px,calc(100vw - 48px));max-height:min(700px,calc(100vh - 56px));overflow:auto;transform-origin:top left}
 .vpn .pf.nv{grid-template-columns:1fr 1fr}
 .advpop{grid-column:auto}
@@ -856,8 +857,11 @@ body.ip-blocked:before{background:radial-gradient(820px 380px at 10% -4%,rgba(25
 body.ip-blocked .logo{background:linear-gradient(145deg,#ef8a84,#c43a32);box-shadow:0 1px 0 rgba(255,255,255,.5) inset,0 10px 20px -8px rgba(180,40,36,.7)}
 body.ip-blocked .c{border-color:rgba(255,236,236,.9);box-shadow:0 1px 0 rgba(255,255,255,.9) inset,0 0 0 1px rgba(180,50,46,.16),0 18px 36px -20px rgba(150,40,36,.4)}
 body.ip-blocked .c.act{box-shadow:0 1px 0 rgba(255,255,255,.9) inset,0 0 0 2px rgba(180,40,36,.5),0 18px 36px -20px rgba(150,40,36,.45)}
-body.ip-blocked button{background-color:#c4473e;box-shadow:0 1px 0 rgba(255,255,255,.35) inset,0 8px 16px -8px rgba(180,40,36,.8)}
+body.ip-blocked button:not(.rb):not(.danger):not(.pxclose):not(.soft):not(.pwt):not(.advbtn):not(.add):not(.ib):not(.advclose){background-color:#c4473e;box-shadow:0 1px 0 rgba(255,255,255,.35) inset,0 8px 16px -8px rgba(180,40,36,.8)}
 body.ip-blocked button.soft,body.ip-blocked button.pwt{color:var(--azd);background-color:rgba(255,255,255,.8);box-shadow:0 0 0 1px rgba(180,40,36,.24) inset,0 1px 2px rgba(110,30,26,.08)}
+body.ip-blocked button.danger{color:#9e2b24;background-color:rgba(255,255,255,.82);background-image:none;box-shadow:0 0 0 1px rgba(158,43,36,.38) inset,0 1px 2px rgba(110,30,26,.08)}
+body.ip-blocked button.rb{color:var(--azd);background-color:transparent;background-image:none;box-shadow:none}
+body.ip-blocked button.pxclose{color:var(--mut);background-color:transparent;background-image:none;box-shadow:none}
 body.ip-blocked .pchip{background:rgba(180,40,36,.1);color:var(--azd)}
 body.ip-blocked .seg{background:rgba(180,48,42,.11)}
 body.ip-blocked .svc{box-shadow:0 0 0 1px rgba(170,48,42,.2) inset}
@@ -866,13 +870,14 @@ body.ip-blocked .pi-hy,body.ip-blocked .pi-nv,body.ip-blocked .pi-wg,body.ip-blo
 body.ip-blocked button.advbtn{color:var(--azd);background-color:rgba(180,40,36,.09)}
 body.ip-blocked .add{color:var(--azd);border-color:rgba(180,40,36,.5)}
 body.ip-blocked .ifill{background:linear-gradient(90deg,#ef8a84,#c43a32)}
-body.ip-blocked .ipblock button{color:#b10f0f;background:#fff;background-image:none}
+body.ip-blocked .ipblock button#ipblock-retry{color:#b10f0f;background:#fff;background-image:none;box-shadow:0 1px 0 rgba(255,255,255,.4) inset,0 8px 16px -8px rgba(0,0,0,.35)}
 @media(hover:hover) and (pointer:fine){
-body.ip-blocked button:hover{background-color:#d2554c;box-shadow:0 1px 0 rgba(255,255,255,.35) inset,0 12px 20px -8px rgba(180,40,36,.8)}
+body.ip-blocked button:not(.rb):not(.danger):not(.pxclose):not(.soft):not(.pwt):not(.advbtn):not(.add):not(.ib):not(.advclose):hover{background-color:#d2554c;box-shadow:0 1px 0 rgba(255,255,255,.35) inset,0 12px 20px -8px rgba(180,40,36,.8)}
 body.ip-blocked button.soft:hover,body.ip-blocked button.pwt:hover{background-color:#fff;color:var(--az);box-shadow:0 0 0 1px rgba(180,40,36,.4) inset,0 8px 16px -8px rgba(110,30,26,.3)}
-body.ip-blocked button.rb:hover:not(:disabled){background-color:rgba(180,40,36,.12)}
+body.ip-blocked button.danger:hover{color:#9e2b24;background-color:#fdecea;box-shadow:0 0 0 1px rgba(158,43,36,.5) inset,0 8px 16px -8px rgba(158,43,36,.28)}
+body.ip-blocked button.rb:hover:not(:disabled){background-color:rgba(180,40,36,.12);color:var(--azd)}
 body.ip-blocked button.advbtn:hover{background-color:rgba(180,40,36,.16)}
-body.ip-blocked .ipblock button:hover{background-color:#fff;color:#b10f0f}
+body.ip-blocked .ipblock button#ipblock-retry:hover{background-color:#fff;color:#b10f0f}
 }
 
 @media(hover:hover) and (pointer:fine){
@@ -897,7 +902,7 @@ button:active,button:active:hover{transform:none!important}
 </style></head><body$BODYATTR>
 HTML
 if [ "$IPBLOCK" = 1 ]; then
-  echo "<div class=ipblock id=ipblock role=alert><h2>ВОЗМОЖНА ПОЛНАЯ БЛОКИРОВКА ПО IP</h2><p>Ни один протокол не заработал после 3 попыток подключения на каждый. Проверьте доступность IP сервера.</p><button type=button id=ipblock-retry>Повторить проверку</button></div>"
+  echo "<div class=ipblock id=ipblock role=alert><div class=ipblock-txt><h2>ВОЗМОЖНА ПОЛНАЯ БЛОКИРОВКА ПО IP</h2><p>Ни один протокол не заработал после 3 попыток подключения на каждый. Проверьте доступность IP сервера.</p></div><button type=button id=ipblock-retry>Повторить проверку</button></div>"
 fi
 cat <<HTML
 <header class=top><span class=logo><svg class=i aria-hidden=true><use href=#i-shield /></svg></span><div><h1>VPN-панель</h1><p>vpn.panel-gl.inet</p></div></header>

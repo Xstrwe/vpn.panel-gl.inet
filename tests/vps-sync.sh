@@ -454,7 +454,10 @@ if printf '%s\n' "$htmlb" | grep -q 'ВОЗМОЖНА ПОЛНАЯ БЛОКИР�
    && printf '%s\n' "$htmlb" | grep -q 'Ни один протокол не заработал после 3 попыток подключения на каждый. Проверьте доступность IP сервера.' \
    && printf '%s\n' "$htmlb" | grep -q 'Повторить проверку' \
    && printf '%s\n' "$htmlb" | grep -q 'class=ipblock' \
+   && printf '%s\n' "$htmlb" | grep -q 'class=ipblock-txt' \
    && printf '%s\n' "$htmlb" | grep -q '<body class=ip-blocked>' \
+   && printf '%s\n' "$htmlb" | grep -q 'body.ip-blocked button.rb' \
+   && printf '%s\n' "$htmlb" | grep -q 'body.ip-blocked button.danger' \
    && printf '%s\n' "$htmlb" | grep -q 'body.ip-blocked' \
    && printf '%s\n' "$htmlb" | tr '\n' ' ' | grep -q 'id=ipblock.*<header class=top>' \
    && printf '%s\n' "$htmlb" | grep -q 'Выключить' \
