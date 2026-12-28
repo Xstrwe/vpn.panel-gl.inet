@@ -1,0 +1,134 @@
+use std::env;
+use std::fs;
+use std::path::PathBuf;
+
+#[derive(Clone, Debug)]
+pub struct Config {
+    pub enabled: bool,
+    pub base_url: String,
+    pub token: String,
+    pub interval_sec: u64,
+    pub resolve_ip: String,
+    pub fallback_port: u16,
+    pub tunnel_port: u16,
+    pub socks: String,
+    pub conf_path: PathBuf,
+    pub status_path: PathBuf,
+    pub vpn_sh: String,
+    pub panel_dir: PathBuf,
+    pub server_ip_path: PathBuf,
+    pub host_ip_path: PathBuf,
+    pub tls_ca: Option<PathBuf>,
+    pub tls_insecure: bool,
+    pub client_name: String,
+}
+
+fn unquote(v: &str) -> String {
+    let v = v.trim();
+    if (v.starts_with('"') && v.ends_with('"')) || (v.starts_with('\'') && v.ends_with('\'')) {
+        v[1..v.len() - 1].to_string()
+    } else {
+        v.to_string()
+    }
+}
+
+fn env_or(key: &str, default: &str) -> String {
+    env::var(key).unwrap_or_else(|_| default.to_string())
+}
+
+impl Config {
+    pub fn load() -> Self {
+        let conf_path = PathBuf::from(env_or("VPS_SYNC_CONF", "/etc/panel/vps-sync.conf"));
+        let mut cfg = Self {
+            enabled: false,
+            base_url: String::new(),
+            token: String::new(),
+            interval_sec: 60,
+            resolve_ip: String::new(),
+            fallback_port: 8443,
+            tunnel_port: 17892,
+            socks: env_or("CARDINAL_SOCKS", "127.0.0.1:10808"),
+            conf_path: conf_path.clone(),
+            status_path: PathBuf::from(env_or("VPS_SYNC_STATUS", "/tmp/vpn-sync-status.json")),
+            vpn_sh: env_or("VPS_SYNC_VPN_SH", &env_or("VLESS_SH", "/etc/panel/vpn.sh")),
+            panel_dir: PathBuf::from(env_or("VLESS_PANEL_DIR", "/etc/xray")),
+            server_ip_path: PathBuf::from(env_or(
+                "VPS_SYNC_SERVER_IP",
+                &format!("{}/server_ip", env_or("VLESS_PANEL_DIR", "/etc/xray")),
+            )),
+            host_ip_path: PathBuf::from(env_or("VPS_SYNC_HOST_IP", "/tmp/vpn-sync-host-ip")),
+            tls_ca: env::var("CARDINAL_TLS_CA").ok().map(PathBuf::from),
+            tls_insecure: env::var("CARDINAL_TLS_INSECURE").ok().as_deref() == Some("1"),
+            client_name: env_or("CARDINAL_CLIENT", "router"),
+        };
+        if let Ok(text) = fs::read_to_string(&conf_path) {
+            for line in text.lines() {
+                let line = line.trim();
+                if line.is_empty() || line.starts_with('#') {
+                    continue;
+                }
+                if let Some((k, v)) = line.split_once('=') {
+                    let v = unquote(v);
+                    match k {
+                        "ENABLED" => cfg.enabled = v == "1",
+                        "BASE_URL" => cfg.base_url = v.trim_end_matches('/').to_string(),
+                        "TOKEN" => cfg.token = v,
+                        "INTERVAL_SEC" => {
+                            cfg.interval_sec = v.parse().unwrap_or(60);
+                        }
+                        "RESOLVE_IP" => cfg.resolve_ip = v,
+                        "CARDINAL_FALLBACK_PORT" => {
+                            if let Ok(p) = v.parse::<u16>() {
+                                if p != 443 {
+                                    cfg.fallback_port = p;
+                                }
+                            }
+                        }
+                        "CARDINAL_TUNNEL_PORT" => {
+                            if let Ok(p) = v.parse::<u16>() {
+                                cfg.tunnel_port = p;
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+        if let Ok(p) = env::var("CARDINAL_FALLBACK_PORT") {
+            if let Ok(p) = p.parse::<u16>() {
+                if p != 443 {
+                    cfg.fallback_port = p;
+                }
+            }
+        }
+        if let Ok(p) = env::var("CARDINAL_TUNNEL_PORT") {
+            if let Ok(p) = p.parse::<u16>() {
+                cfg.tunnel_port = p;
+            }
+        }
+        if cfg.interval_sec < 15 {
+            cfg.interval_sec = 15;
+        }
+        if cfg.interval_sec > 300 {
+            cfg.interval_sec = 300;
+        }
+        cfg
+    }
+
+    pub fn host(&self) -> String {
+        let u = self.base_url.trim();
+        let rest = u
+            .strip_prefix("https://")
+            .or_else(|| u.strip_prefix("http://"))
+            .unwrap_or(u);
+        let hostport = rest.split('/').next().unwrap_or(rest);
+        if let Some(h) = hostport.strip_prefix('[') {
+            return h.split(']').next().unwrap_or(h).to_string();
+        }
+        hostport.split(':').next().unwrap_or(hostport).to_string()
+    }
+
+    pub fn have_creds(&self) -> bool {
+        !self.base_url.is_empty() && !self.token.is_empty()
+    }
+}

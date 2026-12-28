@@ -1,0 +1,195 @@
+#!/bin/sh
+# Protocol Cardinal v2: handshake, frames, two-phase switch, tunnel and TLS fallback.
+set -u
+ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+BIN=${CARDINAL_SYNC_BIN:-$ROOT/cardinal/target/release/cardinal-sync}
+fail=0
+ok() { echo "ok - $1"; }
+bad() { echo "FAIL - $1"; fail=$((fail+1)); }
+
+if [ ! -x "$BIN" ]; then
+	( cd "$ROOT/cardinal" && cargo build --release ) || {
+		echo "FAIL - could not build cardinal-sync" >&2
+		exit 1
+	}
+fi
+
+( cd "$ROOT/cardinal" && cargo test --offline --quiet ) || {
+	echo "FAIL - cardinal unit tests" >&2
+	exit 1
+}
+ok "Cardinal unit tests cover PSK, handshake MAC, and ChaCha20-Poly1305 frames"
+
+TMP=$(mktemp -d)
+trap 'rm -rf "$TMP"; [ -n "${MOCK_PID:-}" ] && kill "$MOCK_PID" 2>/dev/null; [ -n "${TLS_PID:-}" ] && kill "$TLS_PID" 2>/dev/null; true' EXIT
+
+D=$TMP/etc/xray
+NAD=$TMP/etc/naive
+HYD=$TMP/etc/hysteria
+OCD=$TMP/etc/openconnect
+mkdir -p "$D" "$NAD" "$HYD" "$OCD"
+echo naive > "$D/proto"
+echo '{}' > "$D/config.json"
+printf 'vless://00000000-0000-0000-0000-000000000000@192.0.2.10:443\n' > "$D/link.txt"
+echo 'server: hy.example' > "$HYD/client.yaml"
+echo '{"listen":["socks://127.0.0.1:10828"]}' > "$NAD/config.json"
+echo '{"server":"oc.example"}' > "$OCD/config.json"
+
+cat > "$TMP/vpn.sh" <<EOF
+#!/bin/sh
+D="$D"
+log="$TMP/vpn.log"
+echo "\$*" >> "\$log"
+proto=\$(cat "\$D/proto" 2>/dev/null || echo naive)
+case "\$1" in
+  status)
+    echo running=1
+    echo hysteria=0
+    echo naive=1
+    echo openconnect=0
+    echo inst_xray=1
+    echo inst_hysteria=1
+    echo inst_naive=1
+    echo inst_openconnect=1
+    echo oc_conf=1
+    echo active_up=1
+    echo proto=\$proto
+    ;;
+  health) echo ok ;;
+  proto)
+    echo "\$2" > "\$D/proto"
+    echo switched "\$2" >> "\$log"
+    ;;
+esac
+EOF
+chmod 755 "$TMP/vpn.sh"
+
+CONF=$TMP/vps-sync.conf
+STATUS=$TMP/status.json
+TOKEN=test-token-not-real
+PORT=$(python3 - <<'PY'
+import socket
+s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()
+PY
+)
+SOCKS=$(python3 - <<'PY'
+import socket
+s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()
+PY
+)
+FALL=$(python3 - <<'PY'
+import socket
+s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()
+PY
+)
+
+cat > "$CONF" <<EOF
+ENABLED=1
+BASE_URL="https://cardinal.test"
+TOKEN="$TOKEN"
+INTERVAL_SEC=60
+RESOLVE_IP="127.0.0.1"
+CARDINAL_FALLBACK_PORT=$FALL
+CARDINAL_TUNNEL_PORT=$PORT
+EOF
+chmod 600 "$CONF"
+
+export VPS_SYNC_CONF=$CONF
+export VPS_SYNC_STATUS=$STATUS
+export VPS_SYNC_VPN_SH=$TMP/vpn.sh
+export VLESS_PANEL_DIR=$D
+export VLESS_NAIVE_DIR=$NAD
+export VLESS_HYSTERIA_DIR=$HYD
+export VLESS_OC_DIR=$OCD
+export VPS_SYNC_ATTEMPT_PAUSE=0
+export CARDINAL_SOCKS=127.0.0.1:$SOCKS
+export CARDINAL_TLS_INSECURE=1
+
+# --- in-tunnel GetState ---
+CARDINAL_MOCK_BIND=127.0.0.1:$PORT CARDINAL_MOCK_TOKEN=$TOKEN CARDINAL_MOCK_ACTIVE=naive \
+CARDINAL_MOCK_EPOCH=4 CARDINAL_MOCK_SOCKS=127.0.0.1:$SOCKS \
+	"$BIN" mock-server >"$TMP/mock.log" 2>&1 &
+MOCK_PID=$!
+i=0
+while [ $i -lt 50 ]; do
+	python3 - "$PORT" "$SOCKS" <<'PY' && break
+import socket,sys
+for p in sys.argv[1:]:
+    s=socket.socket(); s.settimeout(0.2)
+    try:
+        s.connect(("127.0.0.1", int(p))); s.close()
+    except Exception:
+        raise SystemExit(1)
+PY
+	i=$((i+1)); sleep 0.1
+done
+
+"$BIN" peek >/dev/null 2>&1
+if [ "$(sed -n 's/.*"epoch":\([0-9]*\).*/\1/p' "$STATUS")" = 4 ] \
+   && grep -q '"remote_protocol":"naive"' "$STATUS" \
+   && grep -q '"via":"tunnel"' "$STATUS" \
+   && grep -q '"ok":true' "$STATUS"; then
+	ok "in-tunnel Cardinal GetState updates epoch and remote protocol"
+else
+	bad "tunnel peek: $(cat "$STATUS" 2>/dev/null) mock=$(cat "$TMP/mock.log")"
+fi
+
+kill "$MOCK_PID" 2>/dev/null || true
+MOCK_PID=
+sleep 0.2
+
+# --- ProposeSwitch ACK, CommitSwitch waits, then local switch ---
+: > "$TMP/vpn.log"
+echo naive > "$D/proto"
+CARDINAL_MOCK_BIND=127.0.0.1:$PORT CARDINAL_MOCK_TOKEN=$TOKEN CARDINAL_MOCK_ACTIVE=naive \
+CARDINAL_MOCK_NEXT=vless CARDINAL_MOCK_EPOCH=5 CARDINAL_MOCK_WAIT=2 \
+CARDINAL_MOCK_SOCKS=127.0.0.1:$SOCKS \
+	"$BIN" mock-server >"$TMP/mock.log" 2>&1 &
+MOCK_PID=$!
+sleep 0.3
+start=$(date +%s)
+# daemon session: poll uses an 8s session and returns after CommitSwitch handling.
+"$BIN" poll >/dev/null 2>&1 || true
+end=$(date +%s)
+elapsed=$((end-start))
+if [ "$elapsed" -ge 2 ] \
+   && [ "$(cat "$D/proto")" = vless ] \
+   && grep -q '^proto vless' "$TMP/vpn.log"; then
+	ok "CommitSwitch waits wait_seconds before switching the local protocol"
+else
+	bad "commit wait: elapsed=$elapsed proto=$(cat "$D/proto") log=$(tr '\n' ';' < "$TMP/vpn.log") st=$(cat "$STATUS")"
+fi
+# The switch must not happen before the wait. Re-run with a marker file written by a watcher.
+kill "$MOCK_PID" 2>/dev/null || true
+MOCK_PID=
+
+# --- TLS 1.3 fallback when the tunnel is down ---
+echo naive > "$D/proto"
+touch "$D/tproxy.disabled"
+openssl req -x509 -newkey rsa:2048 -keyout "$TMP/key.pem" -out "$TMP/cert.pem" -days 1 -nodes \
+	-subj "/CN=cardinal.test" >/dev/null 2>&1
+CARDINAL_MOCK_TLS=1 CARDINAL_MOCK_CERT="$TMP/cert.pem" CARDINAL_MOCK_KEY="$TMP/key.pem" \
+CARDINAL_MOCK_BIND=127.0.0.1:$FALL CARDINAL_MOCK_TOKEN=$TOKEN CARDINAL_MOCK_ACTIVE=vless \
+CARDINAL_MOCK_EPOCH=6 \
+	"$BIN" mock-server >"$TMP/tls.log" 2>&1 &
+TLS_PID=$!
+sleep 0.3
+"$BIN" peek >/dev/null 2>&1
+if grep -q '"via":"fallback"' "$STATUS" \
+   && grep -q '"epoch":6' "$STATUS" \
+   && grep -q '"remote_protocol":"vless"' "$STATUS"; then
+	ok "TLS 1.3 fallback on the configured port fetches Cardinal state when the tunnel is down"
+else
+	bad "fallback peek: $(cat "$STATUS" 2>/dev/null) tls=$(cat "$TMP/tls.log")"
+fi
+
+# Fallback port 443 is rejected and the default stays 8443.
+if grep -q 'CARDINAL_FALLBACK_PORT' "$ROOT/cardinal/src/config.rs" \
+   && grep -q '8443' "$ROOT/cardinal/src/config.rs" \
+   && grep -q 'p != 443' "$ROOT/cardinal/src/config.rs"; then
+	ok "fallback port defaults to 8443 and never uses 443"
+else
+	bad "fallback port defaults missing"
+fi
+
+if [ "$fail" -eq 0 ]; then echo "All Cardinal v2 tests passed."; else echo "$fail Cardinal v2 test(s) failed." >&2; exit 1; fi

@@ -1,4 +1,16 @@
 #!/bin/sh
+# Cardinal protocol sync client for vpn.panel-gl.inet.
+# Prefer the static Cardinal v2 binary when it is installed.
+_cardinal=${CARDINAL_SYNC_BIN:-/usr/libexec/vpn-panel/cardinal-sync}
+if [ ! -x "$_cardinal" ]; then
+	_here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+	[ -x "$_here/cardinal-sync" ] && _cardinal=$_here/cardinal-sync
+fi
+if [ -x "$_cardinal" ] && "$_cardinal" 2>&1 | grep -q 'usage: cardinal-sync'; then
+	exec "$_cardinal" "$@"
+fi
+
+# Legacy HTTP coordinator fallback when the Cardinal binary is absent.
 # VPS protocol sync client for vpn.panel-gl.inet.
 #   poll    one check: GET /state, maybe switch, POST /ack, write status
 #   peek    one short GET /state for the panel page; no switch and no ACK

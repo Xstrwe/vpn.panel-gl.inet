@@ -47,6 +47,9 @@ chmod 755 "$DATA/www-vpn-panel/cgi-bin/vpn" \
           "$DATA/usr/libexec/vpn-panel/oc-script.sh" \
           "$DATA/usr/libexec/vpn-panel/autoupdate-run.sh" \
           "$DATA/usr/libexec/vpn-panel/vps-sync.sh"
+if [ -f "$DATA/usr/libexec/vpn-panel/cardinal-sync" ]; then
+  chmod 755 "$DATA/usr/libexec/vpn-panel/cardinal-sync"
+fi
 
 # Syntax-check shipped shell scripts (POSIX sh).
 for s in \
@@ -171,6 +174,7 @@ test -x "$VERIFY/data/etc/init.d/wireguard-client"
 test -x "$VERIFY/data/etc/init.d/aurora-steer"
 test -x "$VERIFY/data/etc/init.d/vpn-sync-client"
 test -x "$VERIFY/data/usr/libexec/vpn-panel/vps-sync.sh"
+test -x "$VERIFY/data/usr/libexec/vpn-panel/cardinal-sync"
 test -x "$VERIFY/data/usr/libexec/vpn-panel/aurora-split.sh"
 test -x "$VERIFY/data/usr/libexec/vpn-panel/aurora-geoip.sh"
 test -x "$VERIFY/data/usr/libexec/vpn-panel/client-update.sh"
@@ -235,6 +239,9 @@ if [ -x "$ROOT/tests/openconnect.sh" ]; then
 fi
 if [ -x "$ROOT/tests/vps-sync.sh" ]; then
   "$ROOT/tests/vps-sync.sh" || { echo "ERROR: VPS sync tests failed" >&2; exit 1; }
+fi
+if [ -x "$ROOT/tests/cardinal-v2.sh" ]; then
+  "$ROOT/tests/cardinal-v2.sh" || { echo "ERROR: Cardinal v2 tests failed" >&2; exit 1; }
 fi
 
 echo "Built $FEED/$IPK_NAME"

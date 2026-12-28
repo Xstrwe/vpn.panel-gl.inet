@@ -4,9 +4,11 @@
 
 Install the VPN clients from the panel. Pre-release.
 
-- Optional **Кардинал protocol sync**: the panel can poll Кардинал (`GET /state`) and
-  switch among Naive, VLESS, Hysteria 2 and OpenConnect when the Кардинал epoch
-  advances. Auto-switch stays off until it is configured. The poller never turns the
+- Optional **Кардинал protocol sync**: the panel keeps a Cardinal v2 session
+  (in-tunnel `127.0.0.1:17892` through SOCKS `127.0.0.1:10808`, with TLS 1.3
+  fallback to port `8443`) and switches among Naive, VLESS, Hysteria 2 and
+  OpenConnect after `ProposeSwitch` / `AckPropose` / `CommitSwitch`. The local
+  switch waits `wait_seconds` (default 60) so the server can change protocol first. Auto-switch stays off until it is configured. The poller never turns the
   VPN on after «Выключить». The access token is stored in `/etc/panel/vps-sync.conf`
   (mode 0600) and is never returned by the panel.
 - Coordinator HTTPS survives a DNS failure: optional `RESOLVE_IP=` in

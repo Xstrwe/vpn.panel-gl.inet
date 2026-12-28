@@ -1,0 +1,25 @@
+[package]
+name = "cardinal-sync"
+version = "1.5.0"
+edition = "2021"
+license = "MIT"
+description = "Protocol Cardinal v2 client for the vpn.panel-gl.inet router panel"
+
+[[bin]]
+name = "cardinal-sync"
+path = "src/main.rs"
+
+[dependencies]
+blake3 = "1.5"
+chacha20poly1305 = "0.10"
+getrandom = "0.2"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+rustls-pemfile = "2"
+webpki-roots = "0.26"
+x25519-dalek = { version = "2", features = ["static_secrets"] }
+
+[profile.release]
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
