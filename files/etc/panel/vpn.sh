@@ -874,39 +874,61 @@ merge_proxy_cfg(){
   fi
 }
 
+cardinal_tmp(){
+  _t=$(mktemp)
+  chmod 600 "$_t"
+  echo "$_t"
+}
+cardinal_validate_vless(){ # $1 link file; does not touch config.json or proto
+  _vl=$(tr -d '\r\n ' < "$1")
+  case "$_vl" in vless://*) ;; *) return 1;; esac
+  _vh=$(echo "$_vl" | sed -E 's#^vless://[^@]+@\[?([^]:/?#]+)\]?:.*#\1#')
+  if echo "$_vh" | grep -qE '^[0-9]+(\.[0-9]+){3}$'; then _vip=$_vh
+  else _vip=$(resolve_host_ip "$_vh"); fi
+  [ -n "$_vip" ] || return 1
+  _vf=$(cardinal_tmp)
+  printf '%s\n' "$_vl" > "$_vf"
+  ucode "$D/gen.uc" "$_vf" "$_vip" "${MODE:-ru}" >/dev/null 2>"$_vf.err" || { rm -f "$_vf" "$_vf.err"; return 1; }
+  rm -f "$_vf" "$_vf.err"
+  return 0
+}
 cardinal_store_port(){ # $1 protocol, $2 port
   _p=$2
   case "$_p" in ''|*[!0-9]*) return 1;; esac
   [ "$_p" -ge 1 ] && [ "$_p" -le 65535 ] || return 1
+  _tf=$(cardinal_tmp)
   case "$1" in
     vless)
-      [ -s "$D/link.txt" ] || return 1
-      sed -E "s#(@\\[[^]]+\\]|@[^:/?#]+):[0-9]+#\\1:$_p#" "$D/link.txt" > "$D/link.txt.port" && mv "$D/link.txt.port" "$D/link.txt"
+      [ -s "$D/link.txt" ] || { rm -f "$_tf"; return 1; }
+      sed -E "s#(@\\[[^]]+\\]|@[^:/?#]+):[0-9]+#\\1:$_p#" "$D/link.txt" > "$_tf" || { rm -f "$_tf"; return 1; }
+      cardinal_validate_vless "$_tf" || { rm -f "$_tf"; return 1; }
+      umask 077
+      cp "$_tf" "$D/link.txt"
+      chmod 600 "$D/link.txt"
       ;;
     hy2)
-      [ -s "$D/hy2.txt" ] || return 1
-      sed -E "s#(@\\[[^]]+\\]|@[^:/?#]+):[0-9]+#\\1:$_p#" "$D/hy2.txt" > /tmp/hy2.link && store_hy2 /tmp/hy2.link
+      [ -s "$D/hy2.txt" ] || { rm -f "$_tf"; return 1; }
+      sed -E "s#(@\\[[^]]+\\]|@[^:/?#]+):[0-9]+#\\1:$_p#" "$D/hy2.txt" > "$_tf" || { rm -f "$_tf"; return 1; }
+      store_hy2 "$_tf" || { rm -f "$_tf"; return 1; }
       ;;
     naive)
-      [ -s "$D/naive.txt" ] || return 1
-      sed -E "s#(@\\[[^]]+\\]|@[^:/?#]+):[0-9]+#\\1:$_p#" "$D/naive.txt" > "$D/naive.txt.port" && store_naive "$D/naive.txt.port"
-      rm -f "$D/naive.txt.port"
+      [ -s "$D/naive.txt" ] || { rm -f "$_tf"; return 1; }
+      sed -E "s#(@\\[[^]]+\\]|@[^:/?#]+):[0-9]+#\\1:$_p#" "$D/naive.txt" > "$_tf" || { rm -f "$_tf"; return 1; }
+      store_naive "$_tf" || { rm -f "$_tf"; return 1; }
       ;;
     wg)
-      [ -s "$D/wg.conf" ] || return 1
-      sed -E "s/^(Endpoint[[:space:]]*=[[:space:]]*\\[?[^]:]+\\]?):[0-9]+/\\1:$_p/" "$D/wg.conf" > "$D/wg.conf.port" && store_wg "$D/wg.conf.port"
-      rm -f "$D/wg.conf.port"
+      [ -s "$D/wg.conf" ] || { rm -f "$_tf"; return 1; }
+      sed -E "s/^(Endpoint[[:space:]]*=[[:space:]]*)(\\[[^]]+\\]|[^:[:space:]]+):[0-9]+/\\1\\2:$_p/" "$D/wg.conf" > "$_tf" || { rm -f "$_tf"; return 1; }
+      store_wg "$_tf" || { rm -f "$_tf"; return 1; }
       ;;
     oc)
-      [ -s "$OCD/config.json" ] || return 1
-      _ocf=$(mktemp); chmod 600 "$_ocf"
+      [ -s "$OCD/config.json" ] || { rm -f "$_tf"; return 1; }
       printf 'server=%s\nport=%s\nuser=%s\npass=%s\nauthgroup=%s\nprotocol=%s\nservercert=%s\n' \
-        "$(oc_get server)" "$_p" "$(oc_get user)" "$(oc_get pass)" "$(oc_get authgroup)" "$(oc_get protocol)" "$(oc_get servercert)" > "$_ocf"
-      store_oc "$_ocf"; _rc=$?
-      rm -f "$_ocf"
-      return $_rc
+        "$(oc_get server)" "$_p" "$(oc_get user)" "$(oc_get pass)" "$(oc_get authgroup)" "$(oc_get protocol)" "$(oc_get servercert)" > "$_tf"
+      store_oc "$_tf" || { rm -f "$_tf"; return 1; }
       ;;
   esac
+  rm -f "$_tf"
 }
 store_proto(){
   case "$1" in
@@ -1634,14 +1656,37 @@ store) store_proto "$2" "$3"; echo OK;;
 cardinal-store) # $2 protocol, $3 mode-600 file; store only, do not start or switch
   case "$2" in vless|hy2|naive|wg|oc) ;; *) err "cardinal-store vless|hy2|naive|wg|oc <file>";; esac
   [ -f "$3" ] || err "cardinal-store needs a settings file"
+  _bak=
+  _ocf=
+  _cleanup_store(){ rm -f "$_ocf"; [ -n "$_bak" ] && rm -rf "$_bak"; }
+  trap '_cleanup_store' EXIT
   if grep -q '^port=[0-9][0-9]*$' "$3" && [ "$(wc -l < "$3")" -le 1 ]; then
-    cardinal_store_port "$2" "$(sed -n 's/^port=//p' "$3")" || err "could not update the $2 port"
+    if [ "$2" != vless ]; then
+      _bak=$(mktemp -d)
+      nat_set "$2"
+      nat_bak "$2" "$_bak"
+    else
+      cp "$D/link.txt" "$D/link.txt.bak" 2>/dev/null || true
+    fi
+    if ! ( cardinal_store_port "$2" "$(sed -n 's/^port=//p' "$3")" ); then
+      [ "$2" = vless ] && [ -f "$D/link.txt.bak" ] && mv "$D/link.txt.bak" "$D/link.txt"
+      [ "$2" != vless ] && nat_rst "$2" "$_bak"
+      err "could not update the $2 port"
+    fi
+    rm -f "$D/link.txt.bak"
+    echo OK
+    exit 0
+  fi
+  if [ "$2" = vless ]; then
+    cardinal_validate_vless "$3" || err "invalid VLESS settings"
+    umask 077
+    cp "$3" "$D/link.txt" || err "could not store the VLESS settings"
+    chmod 600 "$D/link.txt"
     echo OK
     exit 0
   fi
   if [ "$2" = oc ]; then
-    _ocf=$(mktemp)
-    chmod 600 "$_ocf"
+    _ocf=$(cardinal_tmp)
     _server=
     while IFS= read -r _ln || [ -n "$_ln" ]; do
       case "$_ln" in
@@ -1656,13 +1701,20 @@ cardinal-store) # $2 protocol, $3 mode-600 file; store only, do not start or swi
       printf 'authgroup=%s\n' "$(oc_get authgroup)" >> "$_ocf"
       printf 'servercert=%s\n' "$(oc_get servercert)" >> "$_ocf"
     fi
-    if ! store_oc "$_ocf"; then
-      rm -f "$_ocf"
+    _bak=$(mktemp -d)
+    nat_bak oc "$_bak"
+    if ! ( store_oc "$_ocf" ); then
+      nat_rst oc "$_bak"
       err "could not store the OpenConnect settings"
     fi
-    rm -f "$_ocf"
   else
-    store_proto "$2" "$3" || err "could not store the $2 settings"
+    _bak=$(mktemp -d)
+    nat_set "$2"
+    nat_bak "$2" "$_bak"
+    if ! ( store_proto "$2" "$3" ); then
+      nat_rst "$2" "$_bak"
+      err "could not store the $2 settings"
+    fi
   fi
   echo OK
   ;;

@@ -42,19 +42,21 @@ pub fn bracket_host(host: &str) -> String {
     }
 }
 
-fn json_string(raw: &str, key: &str) -> Option<String> {
-    let needle = format!("\"{key}\"");
-    let start = raw.find(&needle)?;
-    let rest = raw[start + needle.len()..].trim_start();
-    let rest = rest.strip_prefix(':')?.trim_start();
-    if let Some(num) = rest.strip_prefix(|c: char| c.is_ascii_digit()) {
-        let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
-        let _ = num;
-        return Some(digits);
+fn skip_ws(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) {
+    while chars.peek().is_some_and(|c| c.is_whitespace()) {
+        chars.next();
     }
-    let rest = rest.strip_prefix('"')?;
+}
+
+fn parse_json_string(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) -> Option<String> {
+    parse_json_string_iter(chars)
+}
+
+fn parse_json_string_iter<I: Iterator<Item = char>>(chars: &mut I) -> Option<String> {
+    if chars.next()? != '"' {
+        return None;
+    }
     let mut out = String::new();
-    let mut chars = rest.chars();
     while let Some(ch) = chars.next() {
         match ch {
             '"' => return Some(out),
@@ -62,15 +64,100 @@ fn json_string(raw: &str, key: &str) -> Option<String> {
                 '"' => out.push('"'),
                 '\\' => out.push('\\'),
                 '/' => out.push('/'),
+                'b' => out.push('\u{0008}'),
+                'f' => out.push('\u{000c}'),
                 'n' => out.push('\n'),
                 'r' => out.push('\r'),
                 't' => out.push('\t'),
-                other => out.push(other),
+                'u' => {
+                    let mut hex = String::new();
+                    for _ in 0..4 {
+                        hex.push(chars.next()?);
+                    }
+                    let code = u32::from_str_radix(&hex, 16).ok()?;
+                    out.push(char::from_u32(code)?);
+                }
+                _ => return None,
             },
             _ => out.push(ch),
         }
     }
     None
+}
+
+fn skip_json_value(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) -> Option<()> {
+    skip_ws(chars);
+    match chars.peek().copied()? {
+        '"' => {
+            parse_json_string(chars)?;
+        }
+        '{' | '[' => {
+            let open = chars.next()?;
+            let close = if open == '{' { '}' } else { ']' };
+            let mut depth = 1usize;
+            while depth > 0 {
+                let ch = chars.next()?;
+                if ch == '"' {
+                    let mut nested = std::iter::once('"').chain(chars.by_ref()).peekable();
+                    parse_json_string_iter(&mut nested)?;
+                } else if ch == open {
+                    depth += 1;
+                } else if ch == close {
+                    depth -= 1;
+                }
+            }
+        }
+        _ => {
+            while chars
+                .peek()
+                .is_some_and(|c| *c != ',' && *c != '}' && *c != ']' && !c.is_whitespace())
+            {
+                chars.next();
+            }
+        }
+    }
+    Some(())
+}
+
+fn json_top(raw: &str, key: &str) -> Option<String> {
+    let mut chars = raw.chars().peekable();
+    skip_ws(&mut chars);
+    if chars.next()? != '{' {
+        return None;
+    }
+    loop {
+        skip_ws(&mut chars);
+        if chars.peek() == Some(&'}') {
+            return None;
+        }
+        let found = parse_json_string(&mut chars)?;
+        skip_ws(&mut chars);
+        if chars.next()? != ':' {
+            return None;
+        }
+        skip_ws(&mut chars);
+        if found == key {
+            if chars.peek() == Some(&'"') {
+                return parse_json_string(&mut chars);
+            }
+            let mut digits = String::new();
+            while chars.peek().is_some_and(|c| c.is_ascii_digit()) {
+                digits.push(chars.next()?);
+            }
+            return if digits.is_empty() {
+                None
+            } else {
+                Some(digits)
+            };
+        }
+        skip_json_value(&mut chars)?;
+        skip_ws(&mut chars);
+        match chars.next() {
+            Some(',') => {}
+            Some('}') => return None,
+            _ => return None,
+        }
+    }
 }
 
 pub struct Profile {
@@ -81,10 +168,10 @@ pub struct Profile {
 }
 
 pub fn parse_profile(raw: &str) -> Option<Profile> {
-    let protocol = json_string(raw, "protocol")?;
-    let format = json_string(raw, "format")?;
-    let config = json_string(raw, "config")?;
-    let port = json_string(raw, "port")?.parse().ok()?;
+    let protocol = json_top(raw, "protocol")?;
+    let format = json_top(raw, "format")?;
+    let config = json_top(raw, "config")?;
+    let port = json_top(raw, "port")?.parse().ok()?;
     if protocol.is_empty() || format.is_empty() || config.is_empty() {
         return None;
     }
@@ -152,6 +239,8 @@ fn run_store(cfg: &Config, local: &str, body: &str) -> bool {
     }
     let ok = Command::new(&cfg.vpn_sh)
         .args(["cardinal-store", local, path.to_str().unwrap_or("")])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
         .status()
         .map(|s| s.success())
         .unwrap_or(false);
@@ -172,6 +261,7 @@ pub fn apply_settings(
     port: u16,
     profile: &str,
     host: &str,
+    failed: &mut Vec<String>,
 ) -> io::Result<bool> {
     let fresh = Config::load();
     if !fresh.enabled || fresh.base_url != session_url || fresh.token != session_token {
@@ -187,7 +277,7 @@ pub fn apply_settings(
         return Ok(false);
     }
     let hash = profile_hash(remote, port, profile, host);
-    if last_hash(cfg, local) == hash {
+    if last_hash(cfg, local) == hash || failed.iter().any(|seen| seen == &hash) {
         return Ok(false);
     }
     let stored = if profile.is_empty() {
@@ -199,12 +289,14 @@ pub fn apply_settings(
         if parsed.protocol != remote {
             return Ok(false);
         }
-        let Some(config) = rewrite_config(&parsed.protocol, &parsed.format, &parsed.config, host) else {
+        let Some(config) = rewrite_config(&parsed.protocol, &parsed.format, &parsed.config, host)
+        else {
             return Ok(false);
         };
         run_store(cfg, local, &config)
     };
     if !stored {
+        failed.push(hash);
         return Ok(false);
     }
     remember_hash(cfg, local, &hash);
@@ -276,5 +368,15 @@ mod tests {
     fn rejects_a_mismatched_profile() {
         assert!(rewrite_config("vless", "snippet", "server=cardinal.invalid", "h").is_none());
         assert!(parse_profile("{\"protocol\":\"vless\"}").is_none());
+    }
+
+    #[test]
+    fn profile_parser_reads_top_level_escapes_only() {
+        let raw = "{\"note\":{\"protocol\":\"nope\"},\"protocol\":\"vless\",\"port\":443,\"format\":\"uri\",\"config\":\"vless://u@h:1?q=\\u0041\\b\\f\"}";
+        let parsed = parse_profile(raw).unwrap();
+        assert_eq!(parsed.protocol, "vless");
+        assert!(parsed.config.contains('A'));
+        assert!(parsed.config.contains('\u{0008}'));
+        assert!(parsed.config.contains('\u{000c}'));
     }
 }

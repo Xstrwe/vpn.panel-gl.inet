@@ -41,7 +41,10 @@ fn mock_state(plan: &Arc<Mutex<MockPlan>>) -> StateMsg {
     state
 }
 
-fn report_reply(plan: &Arc<Mutex<MockPlan>>, report: &crate::proto::ReportFailureMsg) -> (StateMsg, Option<CommitMsg>) {
+fn report_reply(
+    plan: &Arc<Mutex<MockPlan>>,
+    report: &crate::proto::ReportFailureMsg,
+) -> (StateMsg, Option<CommitMsg>) {
     let mut state = mock_state(plan);
     if std::env::var("CARDINAL_MOCK_SETTLE_NEWER").ok().as_deref() == Some("1") {
         state.epoch = report.epoch.saturating_add(1);
@@ -70,7 +73,11 @@ fn report_reply(plan: &Arc<Mutex<MockPlan>>, report: &crate::proto::ReportFailur
         };
         return (state, Some(commit));
     }
-    if std::env::var("CARDINAL_MOCK_FOLLOW_STARTED").ok().as_deref() == Some("1") {
+    if std::env::var("CARDINAL_MOCK_FOLLOW_STARTED")
+        .ok()
+        .as_deref()
+        == Some("1")
+    {
         let mut plan = plan.lock().unwrap();
         plan.state.active_protocol = report.started.clone();
         plan.state.phase = "confirming".into();
@@ -82,15 +89,20 @@ fn report_reply(plan: &Arc<Mutex<MockPlan>>, report: &crate::proto::ReportFailur
             wait_seconds: 0,
             activate_at_ms: 0,
             in_tunnel_address: plan.state.in_tunnel_address.clone(),
-                        protocol_port: plan.state.protocol_port,
-                        client_profile: plan.state.client_profile.clone(),
+            protocol_port: plan.state.protocol_port,
+            client_profile: plan.state.client_profile.clone(),
         };
         return (state, Some(commit));
     }
     (state, None)
 }
 
-fn handle(mut stream: TcpStream, psk: [u8; 32], plan: Arc<Mutex<MockPlan>>, log: Arc<Mutex<Vec<String>>>) {
+fn handle(
+    mut stream: TcpStream,
+    psk: [u8; 32],
+    plan: Arc<Mutex<MockPlan>>,
+    log: Arc<Mutex<Vec<String>>>,
+) {
     let _ = stream.set_read_timeout(Some(Duration::from_secs(15)));
     let (keys, mut frames) = match server_handshake(&mut stream, &psk) {
         Ok(v) => v,
@@ -119,7 +131,8 @@ fn handle(mut stream: TcpStream, psk: [u8; 32], plan: Arc<Mutex<MockPlan>>, log:
                         .and_then(|mut f| writeln!(f, "getstate {client}"));
                 }
                 let state = mock_state(&plan);
-                if write_frame(&mut stream, &keys.s2c, &mut frames, &Message::State(state)).is_err() {
+                if write_frame(&mut stream, &keys.s2c, &mut frames, &Message::State(state)).is_err()
+                {
                     break;
                 }
                 answered = true;
@@ -148,10 +161,15 @@ fn handle(mut stream: TcpStream, psk: [u8; 32], plan: Arc<Mutex<MockPlan>>, log:
                         wait_seconds: 0,
                         activate_at_ms: 0,
                         in_tunnel_address: state.in_tunnel_address.clone(),
-            protocol_port: state.protocol_port,
-            client_profile: state.client_profile.clone(),
+                        protocol_port: state.protocol_port,
+                        client_profile: state.client_profile.clone(),
                     };
-                    let _ = write_frame(&mut stream, &keys.s2c, &mut frames, &Message::Commit(commit));
+                    let _ = write_frame(
+                        &mut stream,
+                        &keys.s2c,
+                        &mut frames,
+                        &Message::Commit(commit),
+                    );
                 }
             }
             Message::Ack { epoch, client } => {
@@ -177,21 +195,27 @@ fn handle(mut stream: TcpStream, psk: [u8; 32], plan: Arc<Mutex<MockPlan>>, log:
                 }
             }
             Message::ReportFailure(r) => {
-                log.lock().unwrap().push(format!(
-                    "failure {} {} {}",
-                    r.epoch, r.failed, r.started
-                ));
+                log.lock()
+                    .unwrap()
+                    .push(format!("failure {} {} {}", r.epoch, r.failed, r.started));
                 if let Ok(path) = std::env::var("CARDINAL_MOCK_LOG") {
                     let _ = std::fs::OpenOptions::new()
                         .create(true)
                         .append(true)
                         .open(path)
-                        .and_then(|mut f| writeln!(f, "failure {} {} {}", r.epoch, r.failed, r.started));
+                        .and_then(|mut f| {
+                            writeln!(f, "failure {} {} {}", r.epoch, r.failed, r.started)
+                        });
                 }
                 let (state, commit) = report_reply(&plan, &r);
                 let _ = write_frame(&mut stream, &keys.s2c, &mut frames, &Message::State(state));
                 if let Some(commit) = commit {
-                    let _ = write_frame(&mut stream, &keys.s2c, &mut frames, &Message::Commit(commit));
+                    let _ = write_frame(
+                        &mut stream,
+                        &keys.s2c,
+                        &mut frames,
+                        &Message::Commit(commit),
+                    );
                 }
             }
             Message::ClientStatus(s) => {
@@ -327,8 +351,8 @@ fn handle_stream<S: Read + Write>(
                         wait_seconds: 0,
                         activate_at_ms: 0,
                         in_tunnel_address: state.in_tunnel_address.clone(),
-            protocol_port: state.protocol_port,
-            client_profile: state.client_profile.clone(),
+                        protocol_port: state.protocol_port,
+                        client_profile: state.client_profile.clone(),
                     };
                     let _ = write_frame(stream, &keys.s2c, &mut frames, &Message::Commit(commit));
                 }
@@ -350,16 +374,17 @@ fn handle_stream<S: Read + Write>(
                 }
             }
             Message::ReportFailure(r) => {
-                log.lock().unwrap().push(format!(
-                    "failure {} {} {}",
-                    r.epoch, r.failed, r.started
-                ));
+                log.lock()
+                    .unwrap()
+                    .push(format!("failure {} {} {}", r.epoch, r.failed, r.started));
                 if let Ok(path) = std::env::var("CARDINAL_MOCK_LOG") {
                     let _ = std::fs::OpenOptions::new()
                         .create(true)
                         .append(true)
                         .open(path)
-                        .and_then(|mut f| writeln!(f, "failure {} {} {}", r.epoch, r.failed, r.started));
+                        .and_then(|mut f| {
+                            writeln!(f, "failure {} {} {}", r.epoch, r.failed, r.started)
+                        });
                 }
                 let (state, commit) = report_reply(&plan, &r);
                 let _ = write_frame(stream, &keys.s2c, &mut frames, &Message::State(state));

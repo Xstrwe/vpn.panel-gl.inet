@@ -155,7 +155,10 @@ fn vpn_status(cfg: &Config) -> Vec<(String, String)> {
         .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
         .unwrap_or_default();
     text.lines()
-        .filter_map(|l| l.split_once('=').map(|(k, v)| (k.to_string(), v.to_string())))
+        .filter_map(|l| {
+            l.split_once('=')
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+        })
         .collect()
 }
 
@@ -306,6 +309,7 @@ fn apply_message_settings(
     remote: &str,
     port: u16,
     profile: &str,
+    failed: &mut Vec<String>,
 ) -> io::Result<bool> {
     if !sync_still_current(cfg, sess) {
         return Err(io::Error::new(
@@ -313,7 +317,16 @@ fn apply_message_settings(
             "sync settings changed",
         ));
     }
-    apply_settings(cfg, &sess.url, &sess.token, remote, port, profile, &cfg.host())
+    apply_settings(
+        cfg,
+        &sess.url,
+        &sess.token,
+        remote,
+        port,
+        profile,
+        &cfg.host(),
+        failed,
+    )
 }
 
 fn restart_if_settings_changed(cfg: &Config, remote: &str, changed: bool, cycle: &FailureCycle) {
@@ -324,7 +337,12 @@ fn restart_if_settings_changed(cfg: &Config, remote: &str, changed: bool, cycle:
     if local.is_empty() || remote_proto(&local) != remote || !service_up(cfg, &local) {
         return;
     }
-    let _ = Command::new(&cfg.vpn_sh).arg("restart").status();
+    let Some(local) = local_proto(remote) else {
+        return;
+    };
+    let _ = Command::new(&cfg.vpn_sh)
+        .args(["cardinal-proto", local])
+        .status();
 }
 
 fn switch_proto(cfg: &Config, local: &str) -> bool {
@@ -372,7 +390,8 @@ fn candidate_order(cfg: &Config, last_working: &str, failed: &[String]) -> Vec<&
     }
     for local in all {
         let remote = remote_proto(local);
-        if out.contains(&local) || failed.iter().any(|f| f == &remote) || !target_ready(cfg, local) {
+        if out.contains(&local) || failed.iter().any(|f| f == &remote) || !target_ready(cfg, local)
+        {
             continue;
         }
         out.push(local);
@@ -671,7 +690,9 @@ fn connect_tcp(addr: &str, timeout: Duration) -> io::Result<TcpStream> {
 fn socks_addr_for(local: &str) -> String {
     match local {
         "hy2" => std::env::var("CARDINAL_HY2_SOCKS").unwrap_or_else(|_| "127.0.0.1:10818".into()),
-        "naive" => std::env::var("CARDINAL_NAIVE_SOCKS").unwrap_or_else(|_| "127.0.0.1:10828".into()),
+        "naive" => {
+            std::env::var("CARDINAL_NAIVE_SOCKS").unwrap_or_else(|_| "127.0.0.1:10828".into())
+        }
         _ => std::env::var("CARDINAL_SOCKS").unwrap_or_else(|_| "127.0.0.1:10808".into()),
     }
 }
@@ -743,7 +764,8 @@ fn tls_config(cfg: &Config) -> io::Result<Arc<ClientConfig>> {
         let file = fs::File::open(ca)?;
         let mut rd = io::BufReader::new(file);
         for cert in rustls_pemfile::certs(&mut rd) {
-            let cert = cert.map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?;
+            let cert =
+                cert.map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?;
             roots
                 .add(cert)
                 .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?;
@@ -924,14 +946,23 @@ fn socket2_connect(dev: &str, dest: &str, timeout: Duration) -> io::Result<TcpSt
     Err(last)
 }
 
-fn connect_bound(dev: &str, addr: &std::net::SocketAddr, timeout: Duration) -> io::Result<TcpStream> {
+fn connect_bound(
+    dev: &str,
+    addr: &std::net::SocketAddr,
+    timeout: Duration,
+) -> io::Result<TcpStream> {
     use std::os::unix::io::FromRawFd;
-    let domain = if addr.is_ipv4() { libc::AF_INET } else { libc::AF_INET6 };
+    let domain = if addr.is_ipv4() {
+        libc::AF_INET
+    } else {
+        libc::AF_INET6
+    };
     let fd = unsafe { libc::socket(domain, libc::SOCK_STREAM | libc::SOCK_CLOEXEC, 0) };
     if fd < 0 {
         return Err(io::Error::last_os_error());
     }
-    let dev_c = std::ffi::CString::new(dev).map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e.to_string()))?;
+    let dev_c = std::ffi::CString::new(dev)
+        .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e.to_string()))?;
     let rc = unsafe {
         libc::setsockopt(
             fd,
@@ -1008,16 +1039,26 @@ fn connect_bound(dev: &str, addr: &std::net::SocketAddr, timeout: Duration) -> i
     Ok(stream)
 }
 
-fn open_tunnel(cfg: &Config, local: &str, advertised: &str, timeout: Duration) -> io::Result<TcpStream> {
+fn open_tunnel(
+    cfg: &Config,
+    local: &str,
+    advertised: &str,
+    timeout: Duration,
+) -> io::Result<TcpStream> {
     let dest = tunnel_dest(cfg, local, advertised);
     if dest.is_empty() {
-        return Err(io::Error::new(io::ErrorKind::NotFound, "no in-tunnel address"));
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            "no in-tunnel address",
+        ));
     }
     ensure_xray_route(cfg, local);
     match local {
         "wg" => device_connect("wg-aurora", &dest, timeout),
         "oc" => device_connect("oc-aurora", &dest, timeout),
-        "hy2" | "naive" | "vless" | "socks" | "http" => socks_connect(&socks_addr_for(local), &dest, timeout),
+        "hy2" | "naive" | "vless" | "socks" | "http" => {
+            socks_connect(&socks_addr_for(local), &dest, timeout)
+        }
         _ => socks_connect(&socks_addr_for("vless"), &dest, timeout),
     }
 }
@@ -1158,7 +1199,11 @@ fn handle_propose(
     idle: Duration,
     start_now: bool,
 ) -> io::Result<()> {
-    remember_addr(cfg, local_proto(&p.current_protocol).unwrap_or(""), &p.in_tunnel_address);
+    remember_addr(
+        cfg,
+        local_proto(&p.current_protocol).unwrap_or(""),
+        &p.in_tunnel_address,
+    );
     if user_vpn_off(cfg) {
         return Ok(());
     }
@@ -1259,7 +1304,9 @@ fn learn_addr_from_fallback(cfg: &Config) {
         )
         .is_ok()
         {
-            if let Ok(Message::State(s)) = read_frame(&mut sess.stream, &sess.keys.s2c, &mut sess.frames) {
+            if let Ok(Message::State(s)) =
+                read_frame(&mut sess.stream, &sess.keys.s2c, &mut sess.frames)
+            {
                 remember_addr(
                     cfg,
                     local_proto(&s.active_protocol).unwrap_or(""),
@@ -1270,11 +1317,7 @@ fn learn_addr_from_fallback(cfg: &Config) {
     }
 }
 
-fn try_tunnel_confirm(
-    cfg: &Config,
-    local: &str,
-    advertised: &str,
-) -> Option<(Session, StateMsg)> {
+fn try_tunnel_confirm(cfg: &Config, local: &str, advertised: &str) -> Option<(Session, StateMsg)> {
     if tunnel_dest(cfg, local, advertised).is_empty() {
         learn_addr_from_fallback(cfg);
     }
@@ -1289,8 +1332,13 @@ fn try_tunnel_confirm(
         },
     )
     .ok()?;
-    let Message::State(state) =
-        read_frame_buf(&mut sess.stream, &sess.keys.s2c, &mut sess.frames, &mut sess.rx).ok()?
+    let Message::State(state) = read_frame_buf(
+        &mut sess.stream,
+        &sess.keys.s2c,
+        &mut sess.frames,
+        &mut sess.rx,
+    )
+    .ok()?
     else {
         return None;
     };
@@ -1371,7 +1419,13 @@ fn activate_committed(
     }
     if ok {
         set_blocked(cfg, false);
-        let confirmed = confirm_once(cfg, sess, local, &c.in_tunnel_address, Duration::from_secs(1));
+        let confirmed = confirm_once(
+            cfg,
+            sess,
+            local,
+            &c.in_tunnel_address,
+            Duration::from_secs(1),
+        );
         write_status(
             cfg,
             true,
@@ -1547,7 +1601,13 @@ fn retry_confirming(cfg: &Config, sess: &mut Session, state: &StateMsg) {
     if local.is_empty() || remote_proto(&local) != state.active_protocol {
         return;
     }
-    let _ = confirm_once(cfg, sess, &local, &state.in_tunnel_address, Duration::from_secs(1));
+    let _ = confirm_once(
+        cfg,
+        sess,
+        &local,
+        &state.in_tunnel_address,
+        Duration::from_secs(1),
+    );
 }
 
 fn maybe_upgrade_tunnel(
@@ -1644,6 +1704,7 @@ fn session_loop(
     sess.stream.set_timeouts(poll);
     let mut probe_outstanding = false;
     let mut got_state = false;
+    let mut failed_profiles = Vec::new();
     let mut tunnel_backoff = 2u64;
     let mut tunnel_next = Instant::now();
     let mut last_probe = Instant::now();
@@ -1723,13 +1784,18 @@ fn session_loop(
                     if cycle.exhausted && s.epoch != cycle.epoch {
                         cycle.clear_keep_working();
                     }
-                    let changed = apply_message_settings(
-                        cfg,
-                        &sess,
-                        &s.active_protocol,
-                        s.protocol_port,
-                        &s.client_profile,
-                    )?;
+                    let changed = if once {
+                        false
+                    } else {
+                        apply_message_settings(
+                            cfg,
+                            &sess,
+                            &s.active_protocol,
+                            s.protocol_port,
+                            &s.client_profile,
+                            &mut failed_profiles,
+                        )?
+                    };
                     let switching = matches!(s.phase.as_str(), "proposing" | "committing");
                     if !switching {
                         restart_if_settings_changed(cfg, &s.active_protocol, changed, cycle);
@@ -1836,22 +1902,41 @@ fn session_loop(
                     if leave_waiting_for(cycle, p.epoch, &p.next_protocol) {
                         cycle.clear_keep_working();
                     }
-                    apply_message_settings(
-                        cfg,
-                        &sess,
-                        &p.next_protocol,
-                        p.protocol_port,
-                        &p.client_profile,
-                    )?;
+                    if !once {
+                        apply_message_settings(
+                            cfg,
+                            &sess,
+                            &p.next_protocol,
+                            p.protocol_port,
+                            &p.client_profile,
+                            &mut failed_profiles,
+                        )?;
+                    }
                     if cycle.waiting && p.next_protocol == cycle.started {
                         // Release and acknowledge only. The normal connect waits
                         // for CommitSwitch or a settled State.
-                        handle_propose(cfg, &mut sess, &p, released_epoch, acked_epoch, idle, false)?;
+                        handle_propose(
+                            cfg,
+                            &mut sess,
+                            &p,
+                            released_epoch,
+                            acked_epoch,
+                            idle,
+                            false,
+                        )?;
                     } else if !cycle.waiting {
                         let ready = local_proto(&p.next_protocol)
                             .map(|local| target_ready(cfg, local))
                             .unwrap_or(false);
-                        handle_propose(cfg, &mut sess, &p, released_epoch, acked_epoch, idle, true)?;
+                        handle_propose(
+                            cfg,
+                            &mut sess,
+                            &p,
+                            released_epoch,
+                            acked_epoch,
+                            idle,
+                            true,
+                        )?;
                         if !ready && !user_vpn_off(cfg) {
                             begin_failure_cycle(
                                 cfg,
@@ -1883,13 +1968,25 @@ fn session_loop(
                     if leave_waiting_for(cycle, c.epoch, &c.next_protocol) {
                         cycle.clear_keep_working();
                     }
-                    apply_message_settings(
-                        cfg,
-                        &sess,
-                        &c.next_protocol,
-                        c.protocol_port,
-                        &c.client_profile,
-                    )?;
+                    let changed = if once {
+                        false
+                    } else {
+                        apply_message_settings(
+                            cfg,
+                            &sess,
+                            &c.next_protocol,
+                            c.protocol_port,
+                            &c.client_profile,
+                            &mut failed_profiles,
+                        )?
+                    };
+                    if changed {
+                        if let Some(local) = local_proto(&c.next_protocol) {
+                            if protocol_running(cfg, local) {
+                                let _ = switch_proto(cfg, local);
+                            }
+                        }
+                    }
                     if cycle.waiting && c.next_protocol == cycle.started {
                         if connect_started(cfg, &mut sess, cycle, &c.in_tunnel_address, idle) {
                             sess.stream.set_timeouts(poll);
@@ -1954,7 +2051,8 @@ fn session_loop(
                 }
                 if once
                     && stay_for_switch
-                    && (e.kind() == io::ErrorKind::TimedOut || e.kind() == io::ErrorKind::WouldBlock)
+                    && (e.kind() == io::ErrorKind::TimedOut
+                        || e.kind() == io::ErrorKind::WouldBlock)
                 {
                     return Ok(last);
                 }
@@ -2254,9 +2352,15 @@ mod tests {
             let mut req = [0u8; 22];
             s.read_exact(&mut req).unwrap();
             assert_eq!(req[3], 0x04, "ATYP");
-            s.write_all(&[0x05, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0]).unwrap();
+            s.write_all(&[0x05, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0])
+                .unwrap();
         });
-        let _ = socks_connect(&addr.to_string(), "[2001:db8::1]:17892", Duration::from_secs(2)).unwrap();
+        let _ = socks_connect(
+            &addr.to_string(),
+            "[2001:db8::1]:17892",
+            Duration::from_secs(2),
+        )
+        .unwrap();
         handle.join().unwrap();
     }
 

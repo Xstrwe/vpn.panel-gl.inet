@@ -1534,6 +1534,7 @@ MOCK_PID=
 ST=$TMP/store
 mkdir -p "$ST/panel" "$ST/hy" "$ST/na" "$ST/oc" "$ST/initd"
 cp "$ROOT/files/etc/xray/hy2.uc" "$ST/panel/hy2.uc" 2>/dev/null || true
+cp "$ROOT/files/etc/xray/gen.uc" "$ST/panel/gen.uc"
 if [ -x /tmp/ucode-build/ucode ]; then
 	mkdir -p "$ST/bin"
 	cat > "$ST/bin/ucode" <<'EOF'
@@ -1580,6 +1581,33 @@ if store_env vless "$ST/vless" >/dev/null && grep -q '192.0.2.10:443' "$ST/panel
 else
 	bad "cardinal-store formats"
 fi
+if [ "$(stat -c %a "$ST/panel/link.txt")" = 600 ]; then
+	ok "cardinal-store keeps the VLESS link mode 600"
+else
+	bad "vless link mode $(stat -c %a "$ST/panel/link.txt" 2>/dev/null)"
+fi
+printf 'port=9443\n' > "$ST/port"
+chmod 600 "$ST/port"
+if store_env hy2 "$ST/port" >/dev/null && grep -q ':9443' "$ST/panel/hy2.txt"; then
+	ok "a port-only Hysteria update keeps the saved link"
+else
+	bad "hy2 port: $(cat "$ST/panel/hy2.txt" 2>/dev/null)"
+fi
+sed -i 's/Endpoint = 192.0.2.40:51820/Endpoint = [2001:db8::8]:51820/' "$ST/panel/wg.conf"
+printf 'port=51821\n' > "$ST/port"
+if store_env wg "$ST/port" >/dev/null && grep -q 'Endpoint = \[2001:db8::8\]:51821' "$ST/panel/wg.conf"; then
+	ok "a port-only WireGuard update keeps a bracketed IPv6 endpoint"
+else
+	bad "wg ipv6 port: $(grep Endpoint "$ST/panel/wg.conf" 2>/dev/null)"
+fi
+cp "$ST/hy/client.yaml" "$ST/hy.prev"
+printf 'not-a-link\n' > "$ST/bad"
+if ! store_env hy2 "$ST/bad" >/dev/null 2>&1 && cmp -s "$ST/hy/client.yaml" "$ST/hy.prev" \
+   && ! ls "$ST/panel"/cardinal-store.* >/dev/null 2>&1; then
+	ok "a failed native store restores the previous settings"
+else
+	bad "failed hy2 store"
+fi
 
 # --- sync off does not apply a Cardinal profile ---
 : > "$TMP/vpn.log"
@@ -1614,5 +1642,53 @@ fi
 kill "$MOCK_PID" 2>/dev/null || true
 MOCK_PID=
 sed -i 's/^ENABLED=0/ENABLED=1/' "$CONF"
+
+# --- peek does not store, and a failed store is not retried on every State ---
+: > "$TMP/vpn.log"
+cat > "$TMP/vpn.sh" <<EOF
+#!/bin/sh
+echo "\$*" >> "$TMP/vpn.log"
+case "\$1" in
+  status) echo proto=vless; echo running=1; echo active_up=1; echo inst_xray=1 ;;
+  health) echo ok ;;
+  cardinal-store) echo stored >> "$TMP/vpn.log"; exit 1 ;;
+esac
+EOF
+chmod 755 "$TMP/vpn.sh"
+CARDINAL_MOCK_PROFILE='{"protocol":"vless","port":443,"format":"uri","config":"vless://new@cardinal.invalid:443?security=none#n","host":""}' \
+CARDINAL_MOCK_PORT=443 CARDINAL_MOCK_BIND=127.0.0.1:$PORT CARDINAL_MOCK_TOKEN=$TOKEN \
+CARDINAL_MOCK_ACTIVE=vless CARDINAL_MOCK_EPOCH=92 CARDINAL_MOCK_SOCKS=127.0.0.1:$SOCKS \
+	"$BIN" mock-server >"$TMP/mock-retry.err" 2>&1 &
+MOCK_PID=$!
+sleep 0.2
+echo $$ > "$TMP/daemon.pid"
+# peek refuses to run unless the daemon is recorded as running.
+if [ -f /tmp/cardinal-sync.pid ]; then cp /tmp/cardinal-sync.pid "$TMP/old.pid"; fi
+# The daemon pid file lives beside the status path only if the client writes one.
+CARDINAL_IDLE_SECS=1 "$BIN" daemon >"$TMP/daemon-retry.log" 2>&1 &
+DAEMON_PID=$!
+sleep 2
+kill "$DAEMON_PID" 2>/dev/null || true
+wait "$DAEMON_PID" 2>/dev/null || true
+stores=$(grep -c '^stored' "$TMP/vpn.log" || true)
+if [ "$stores" -eq 1 ]; then
+	ok "a failed profile store is not retried on every State"
+else
+	bad "store retries: $stores log=$(tr '\n' ';' < "$TMP/vpn.log")"
+fi
+: > "$TMP/vpn.log"
+CARDINAL_IDLE_SECS=1 "$BIN" daemon >"$TMP/daemon-peek.log" 2>&1 &
+DAEMON_PID=$!
+sleep 0.4
+CARDINAL_IDLE_SECS=1 "$BIN" peek >"$TMP/peek-store.log" 2>&1 || true
+kill "$DAEMON_PID" 2>/dev/null || true
+wait "$DAEMON_PID" 2>/dev/null || true
+if [ "$(grep -c '^stored' "$TMP/vpn.log" || true)" -le 1 ]; then
+	ok "peek does not store Cardinal connection settings"
+else
+	bad "peek stored: $(tr '\n' ';' < "$TMP/vpn.log")"
+fi
+kill "$MOCK_PID" 2>/dev/null || true
+MOCK_PID=
 
 if [ "$fail" -eq 0 ]; then echo "All Cardinal v2 tests passed."; else echo "$fail Cardinal v2 test(s) failed." >&2; exit 1; fi

@@ -437,7 +437,8 @@ impl<'a> Cursor<'a> {
     fn string(&mut self) -> io::Result<String> {
         let n = self.u16()? as usize;
         let b = self.take(n)?;
-        String::from_utf8(b.to_vec()).map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "utf8"))
+        String::from_utf8(b.to_vec())
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "utf8"))
     }
 }
 
@@ -551,7 +552,10 @@ pub fn seal_frame(key: &[u8; 32], counter: u64, msg: &Message) -> io::Result<Vec
         .encrypt(Nonce::from_slice(&nonce), plain.as_ref())
         .map_err(|_| io::Error::new(io::ErrorKind::Other, "encrypt"))?;
     if ct.len() > u16::MAX as usize {
-        return Err(io::Error::new(io::ErrorKind::InvalidData, "frame too large"));
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "frame too large",
+        ));
     }
     let mut out = Vec::with_capacity(2 + ct.len());
     put_u16(&mut out, ct.len() as u16);
@@ -594,7 +598,12 @@ pub fn open_frame(key: &[u8; 32], expect_ctr: u64, frame: &[u8]) -> io::Result<M
     decode_message(typ, &plain[11..body_end])
 }
 
-pub fn write_frame<W: Write>(w: &mut W, key: &[u8; 32], st: &mut FrameState, msg: &Message) -> io::Result<()> {
+pub fn write_frame<W: Write>(
+    w: &mut W,
+    key: &[u8; 32],
+    st: &mut FrameState,
+    msg: &Message,
+) -> io::Result<()> {
     let frame = seal_frame(key, st.send_ctr, msg)?;
     w.write_all(&frame)?;
     w.flush()?;
@@ -664,7 +673,10 @@ pub fn client_handshake<S: Read + Write>(
     }
     let mut peer = [0u8; 32];
     peer.copy_from_slice(&server[..32]);
-    Ok((session_keys(psk, &secret, &peer, &hello, &server), FrameState::new()))
+    Ok((
+        session_keys(psk, &secret, &peer, &hello, &server),
+        FrameState::new(),
+    ))
 }
 
 pub fn server_handshake<S: Read + Write>(
@@ -684,7 +696,10 @@ pub fn server_handshake<S: Read + Write>(
     stream.flush()?;
     let mut peer = [0u8; 32];
     peer.copy_from_slice(&hello[..32]);
-    Ok((session_keys(psk, &secret, &peer, &hello, &server), FrameState::new()))
+    Ok((
+        session_keys(psk, &secret, &peer, &hello, &server),
+        FrameState::new(),
+    ))
 }
 
 #[cfg(test)]
@@ -811,7 +826,8 @@ mod tests {
             protocol_port: 8443,
             client_profile: String::new(),
         });
-        let Message::Commit(decoded) = decode_message(MSG_COMMIT, &encode_body(&commit)).unwrap() else {
+        let Message::Commit(decoded) = decode_message(MSG_COMMIT, &encode_body(&commit)).unwrap()
+        else {
             panic!("commit");
         };
         assert_eq!(decoded.protocol_port, 8443);
