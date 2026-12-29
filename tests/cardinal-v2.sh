@@ -1215,15 +1215,254 @@ fi
 kill "$MOCK_PID" 2>/dev/null || true
 MOCK_PID=
 
-# --- launch-only xray and wireguard skip steering and DNS ---
-if grep -q 'AURORA_LAUNCH_ONLY' "$ROOT/files/etc/init.d/xray-client" \
-   && grep -q 'AURORA_LAUNCH_ONLY' "$ROOT/files/etc/init.d/wireguard-client" \
-   && grep -q 'wg_quic_start_nowait' "$ROOT/files/etc/init.d/wireguard-client" \
-   && grep -A40 '^cardinal-launch)' "$ROOT/files/etc/panel/vpn.sh" | grep -q 'cardinal_mark_released' \
-   && grep -A40 '^cardinal-launch)' "$ROOT/files/etc/panel/vpn.sh" | grep -q 'AURORA_LAUNCH_ONLY=1'; then
-	ok "launch-only xray and WireGuard skip steering and DNS"
-else
-	bad "launch-only mode missing"
+# --- real cardinal-launch: release first, keep cardinal.released, stop a failed launch, wait for Xray ---
+LT=$TMP/launch
+mkdir -p "$LT/bin" "$LT/initd" "$LT/panel" "$LT/hy" "$LT/na" "$LT/oc"
+cp "$ROOT/files/etc/xray/gen.uc" "$LT/panel/gen.uc"
+printf 'vless://11111111-2222-3333-4444-555555555555@192.0.2.10:443?security=none&type=tcp#t\n' > "$LT/panel/link.txt"
+echo '{}' > "$LT/panel/config.json"
+echo ru > "$LT/panel/mode"
+echo hy2 > "$LT/panel/proto"
+printf '#!/bin/sh\necho "tproxy $1" >> "%s/svc.log"\nexit 0\n' "$LT" > "$LT/panel/tproxy.sh"
+chmod 755 "$LT/panel/tproxy.sh"
+if [ -x /tmp/ucode-build/ucode ]; then
+	cat > "$LT/bin/ucode" <<'EOF'
+#!/bin/sh
+LD_LIBRARY_PATH=/tmp/ucode-build exec /tmp/ucode-build/ucode -L /tmp/ucode-build "$@"
+EOF
+elif command -v ucode >/dev/null 2>&1; then
+	ln -sf "$(command -v ucode)" "$LT/bin/ucode"
 fi
+cat > "$LT/bin/nslookup" <<'EOF'
+#!/bin/sh
+printf 'Name: x\nAddress: 192.0.2.10\n'
+EOF
+cat > "$LT/bin/pidof" <<EOF
+#!/bin/sh
+[ "\$1" = xray ] && [ -f "$LT/xray.up" ] && { echo 11; exit 0; }
+[ "\$1" = hysteria ] && [ -f "$LT/hy.up" ] && { echo 12; exit 0; }
+exit 1
+EOF
+cat > "$LT/bin/killall" <<'EOF'
+#!/bin/sh
+exit 0
+EOF
+cat > "$LT/bin/ip" <<'EOF'
+#!/bin/sh
+exit 1
+EOF
+cat > "$LT/bin/nft" <<'EOF'
+#!/bin/sh
+exit 1
+EOF
+cat > "$LT/bin/netstat" <<EOF
+#!/bin/sh
+if [ -f "$LT/ports.up" ]; then
+	printf 'tcp 0 0 0.0.0.0:10808 0.0.0.0:* LISTEN\ntcp 0 0 0.0.0.0:12346 0.0.0.0:* LISTEN\n'
+fi
+exit 0
+EOF
+cat > "$LT/bin/ubus" <<'EOF'
+#!/bin/sh
+echo '{"hysteria-client":{"instances":{"instance1":{"running":true}}}}'
+EOF
+for nm in xray-client hysteria-client naive-client wireguard-client openconnect-client wg-quic; do
+	cat > "$LT/initd/$nm" <<EOF
+#!/bin/sh
+echo "$nm \$1 launch=\${AURORA_LAUNCH_ONLY:-}" >> "$LT/svc.log"
+case "\$1" in
+  start|restart)
+    [ "$nm" = xray-client ] && touch "$LT/xray.up"
+    [ "$nm" = hysteria-client ] && touch "$LT/hy.up"
+    ;;
+  stop)
+    [ "$nm" = xray-client ] && rm -f "$LT/xray.up" "$LT/ports.up"
+    [ "$nm" = hysteria-client ] && rm -f "$LT/hy.up"
+    ;;
+esac
+exit 0
+EOF
+done
+chmod 755 "$LT/bin/"* "$LT/initd/"* "$LT/panel/tproxy.sh"
+touch "$LT/hy.up"
+: > "$LT/svc.log"
+# Ports come up only after the first wait second, so a loop that stops after one
+# second would fail the launch.
+( sleep 2; touch "$LT/ports.up" ) &
+launch_out=$(env PATH="$LT/bin:$PATH" VLESS_PANEL_DIR="$LT/panel" VLESS_INITD="$LT/initd" \
+	VLESS_HYSTERIA_DIR="$LT/hy" VLESS_NAIVE_DIR="$LT/na" VLESS_OC_DIR="$LT/oc" \
+	VLESS_AU_SKIP_XRAY_TEST=1 CARDINAL_RELEASE_WAIT=2 \
+	"$ROOT/files/etc/panel/vpn.sh" cardinal-launch vless 2>"$LT/launch.err" || true)
+wait
+hy_stop=$(grep -n 'hysteria-client stop' "$LT/svc.log" | head -1 | cut -d: -f1)
+xray_start=$(grep -n 'xray-client start' "$LT/svc.log" | head -1 | cut -d: -f1)
+if [ "$(printf '%s\n' "$launch_out" | tail -1)" = OK ] && [ -f "$LT/panel/cardinal.released" ] \
+   && [ -n "$hy_stop" ] && [ -n "$xray_start" ] && [ "$hy_stop" -lt "$xray_start" ] \
+   && grep -q 'xray-client start launch=1' "$LT/svc.log"; then
+	ok "cardinal-launch releases the running protocol, keeps cardinal.released, and waits for Xray"
+else
+	bad "cardinal-launch xray: out=$launch_out err=$(cat "$LT/launch.err") log=$(tr '\n' ';' < "$LT/svc.log")"
+fi
+
+rm -f "$LT/xray.up" "$LT/ports.up" "$LT/panel/cardinal.released"
+: > "$LT/svc.log"
+fail_out=$(env PATH="$LT/bin:$PATH" VLESS_PANEL_DIR="$LT/panel" VLESS_INITD="$LT/initd" \
+	VLESS_HYSTERIA_DIR="$LT/hy" VLESS_NAIVE_DIR="$LT/na" VLESS_OC_DIR="$LT/oc" \
+	VLESS_AU_SKIP_XRAY_TEST=1 CARDINAL_RELEASE_WAIT=2 \
+	"$ROOT/files/etc/panel/vpn.sh" cardinal-launch vless 2>"$LT/fail.err" || true)
+if [ "$fail_out" != OK ] && grep -q 'xray-client start' "$LT/svc.log" \
+   && grep -q 'xray-client stop' "$LT/svc.log" && [ ! -f "$LT/xray.up" ]; then
+	ok "a failed cardinal-launch stops the service it started"
+else
+	bad "failed launch: out=$fail_out err=$(cat "$LT/fail.err") log=$(tr '\n' ';' < "$LT/svc.log")"
+fi
+
+# --- waiting ignores a CommitSwitch for another protocol at the reported epoch ---
+: > "$TMP/vpn.log"
+echo naive > "$D/proto"
+rm -f "$D/cardinal.released" "$TMP/mock-other.log"
+cat > "$TMP/vpn.sh" <<EOF
+#!/bin/sh
+D="$D"
+log="$TMP/vpn.log"
+echo "\$*" >> "\$log"
+proto=\$(cat "\$D/proto" 2>/dev/null || echo naive)
+case "\$1" in
+  status)
+    echo inst_xray=1
+    echo inst_naive=1
+    echo running=1
+    echo naive=1
+    echo active_up=1
+    echo proto=\$proto
+    ;;
+  health) [ "\$proto" = naive ] && echo ok || echo fail ;;
+  release) echo release >> "\$log" ;;
+  cardinal-proto)
+    if [ "\$2" = hy2 ]; then echo switched hy2 >> "\$log"; exit 1; fi
+    echo "\$2" > "\$D/proto"
+    echo switched "\$2" >> "\$log"
+    ;;
+  cardinal-launch)
+    echo "\$2" > "\$D/proto"
+    echo launch "\$2" >> "\$log"
+    ;;
+esac
+EOF
+chmod 755 "$TMP/vpn.sh"
+CARDINAL_MOCK_TLS=1 CARDINAL_MOCK_CERT="$TMP/cert.pem" CARDINAL_MOCK_KEY="$TMP/key.pem" \
+CARDINAL_MOCK_LOG=$TMP/mock-other.log CARDINAL_MOCK_COMMIT_OTHER=1 \
+CARDINAL_MOCK_BIND=127.0.0.1:$FALL CARDINAL_MOCK_TOKEN=$TOKEN \
+CARDINAL_MOCK_ACTIVE=hysteria2 CARDINAL_MOCK_EPOCH=61 \
+	"$BIN" mock-server >"$TMP/tls-other.err" 2>&1 &
+TLS_PID=$!
+CARDINAL_MOCK_BIND=127.0.0.1:$PORT CARDINAL_MOCK_TOKEN=$TOKEN CARDINAL_MOCK_ACTIVE=hysteria2 \
+CARDINAL_MOCK_EPOCH=61 CARDINAL_MOCK_SOCKS=127.0.0.1:$SOCKS \
+	"$BIN" mock-server >"$TMP/mock-other.err" 2>&1 &
+MOCK_PID=$!
+sleep 0.3
+CARDINAL_IDLE_SECS=1 "$BIN" daemon >"$TMP/daemon-other.log" 2>&1 &
+DAEMON_PID=$!
+i=0
+while [ $i -lt 25 ]; do
+	grep -q '^failure 61 hysteria2 naive' "$TMP/mock-other.log" && break
+	i=$((i+1)); sleep 0.2
+done
+sleep 1
+kill "$DAEMON_PID" 2>/dev/null || true
+wait "$DAEMON_PID" 2>/dev/null || true
+if grep -q '^launch naive' "$TMP/vpn.log" && ! grep -q '^switched naive' "$TMP/vpn.log" \
+   && ! grep -q '^switched vless' "$TMP/vpn.log"; then
+	ok "a CommitSwitch for another protocol at the reported epoch is ignored while waiting"
+else
+	bad "other commit: log=$(tr '\n' ';' < "$TMP/vpn.log") mock=$(tr '\n' ';' < "$TMP/mock-other.log")"
+fi
+kill "$TLS_PID" "$MOCK_PID" 2>/dev/null || true
+TLS_PID=
+MOCK_PID=
+sleep 0.2
+
+# --- epoch-1 settled State for started connects the candidate ---
+: > "$TMP/vpn.log"
+echo naive > "$D/proto"
+rm -f "$D/cardinal.released" "$TMP/mock-prev.log"
+CARDINAL_MOCK_TLS=1 CARDINAL_MOCK_CERT="$TMP/cert.pem" CARDINAL_MOCK_KEY="$TMP/key.pem" \
+CARDINAL_MOCK_LOG=$TMP/mock-prev.log CARDINAL_MOCK_SETTLE_PREV=1 \
+CARDINAL_MOCK_BIND=127.0.0.1:$FALL CARDINAL_MOCK_TOKEN=$TOKEN \
+CARDINAL_MOCK_ACTIVE=hysteria2 CARDINAL_MOCK_EPOCH=62 \
+	"$BIN" mock-server >"$TMP/tls-prev.err" 2>&1 &
+TLS_PID=$!
+CARDINAL_MOCK_BIND=127.0.0.1:$PORT CARDINAL_MOCK_TOKEN=$TOKEN CARDINAL_MOCK_ACTIVE=hysteria2 \
+CARDINAL_MOCK_EPOCH=62 CARDINAL_MOCK_SOCKS=127.0.0.1:$SOCKS \
+	"$BIN" mock-server >"$TMP/mock-prev.err" 2>&1 &
+MOCK_PID=$!
+sleep 0.3
+CARDINAL_IDLE_SECS=1 "$BIN" daemon >"$TMP/daemon-prev.log" 2>&1 &
+DAEMON_PID=$!
+i=0
+while [ $i -lt 30 ]; do
+	grep -q '^switched naive' "$TMP/vpn.log" && break
+	i=$((i+1)); sleep 0.2
+done
+kill "$DAEMON_PID" 2>/dev/null || true
+wait "$DAEMON_PID" 2>/dev/null || true
+if grep -q '^switched naive' "$TMP/vpn.log"; then
+	ok "a settled State at epoch-1 for the launched protocol connects it"
+else
+	bad "epoch-1 settle: log=$(tr '\n' ';' < "$TMP/vpn.log") mock=$(tr '\n' ';' < "$TMP/mock-prev.log")"
+fi
+kill "$TLS_PID" "$MOCK_PID" 2>/dev/null || true
+TLS_PID=
+MOCK_PID=
+sleep 0.2
+
+# --- an exhausted cycle ignores a redelivered CommitSwitch until the epoch changes ---
+: > "$TMP/vpn.log"
+echo vless > "$D/proto"
+rm -f "$D/cardinal.released"
+echo 71 > "$TMP/epoch.file"
+cat > "$TMP/vpn.sh" <<EOF
+#!/bin/sh
+D="$D"
+log="$TMP/vpn.log"
+echo "\$*" >> "\$log"
+case "\$1" in
+  status)
+    echo inst_xray=1
+    echo running=1
+    echo active_up=1
+    echo proto=vless
+    ;;
+  health) echo fail ;;
+  release) echo release >> "\$log" ;;
+  cardinal-proto) echo switched "\$2" >> "\$log"; exit 1 ;;
+  cardinal-launch) echo launch "\$2" >> "\$log"; exit 1 ;;
+esac
+EOF
+chmod 755 "$TMP/vpn.sh"
+CARDINAL_MOCK_EPOCH_FILE=$TMP/epoch.file CARDINAL_MOCK_RECOMMIT=1 \
+CARDINAL_MOCK_BIND=127.0.0.1:$PORT CARDINAL_MOCK_TOKEN=$TOKEN CARDINAL_MOCK_ACTIVE=hysteria2 \
+CARDINAL_MOCK_EPOCH=71 CARDINAL_MOCK_SOCKS=127.0.0.1:$SOCKS \
+	"$BIN" mock-server >"$TMP/mock-exh.err" 2>&1 &
+MOCK_PID=$!
+sleep 0.3
+CARDINAL_IDLE_SECS=1 "$BIN" daemon >"$TMP/daemon-exh.log" 2>&1 &
+DAEMON_PID=$!
+sleep 3
+first=$(grep -c '^launch ' "$TMP/vpn.log" || true)
+sleep 2
+again=$(grep -c '^launch ' "$TMP/vpn.log" || true)
+echo 72 > "$TMP/epoch.file"
+sleep 3
+later=$(grep -c '^launch ' "$TMP/vpn.log" || true)
+kill "$DAEMON_PID" 2>/dev/null || true
+wait "$DAEMON_PID" 2>/dev/null || true
+if [ "$first" -gt 0 ] && [ "$again" -eq "$first" ] && [ "$later" -gt "$again" ]; then
+	ok "an exhausted cycle ignores the same epoch and starts again after the epoch changes"
+else
+	bad "exhausted cycle: first=$first again=$again later=$later log=$(tr '\n' ';' < "$TMP/vpn.log")"
+fi
+kill "$MOCK_PID" 2>/dev/null || true
+MOCK_PID=
 
 if [ "$fail" -eq 0 ]; then echo "All Cardinal v2 tests passed."; else echo "$fail Cardinal v2 test(s) failed." >&2; exit 1; fi

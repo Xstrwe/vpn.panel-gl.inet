@@ -22,6 +22,13 @@ fn hold_silent() -> bool {
 
 fn mock_state(plan: &Arc<Mutex<MockPlan>>) -> StateMsg {
     let mut state = plan.lock().unwrap().state.clone();
+    if let Ok(path) = std::env::var("CARDINAL_MOCK_EPOCH_FILE") {
+        if let Ok(text) = std::fs::read_to_string(&path) {
+            if let Ok(epoch) = text.trim().parse::<u64>() {
+                state.epoch = epoch;
+            }
+        }
+    }
     if let Ok(path) = std::env::var("CARDINAL_MOCK_STATE") {
         if let Ok(next) = std::fs::read_to_string(&path) {
             let next = next.trim();
@@ -32,6 +39,44 @@ fn mock_state(plan: &Arc<Mutex<MockPlan>>) -> StateMsg {
         }
     }
     state
+}
+
+fn report_reply(plan: &Arc<Mutex<MockPlan>>, report: &crate::proto::ReportFailureMsg) -> (StateMsg, Option<CommitMsg>) {
+    let mut state = mock_state(plan);
+    if std::env::var("CARDINAL_MOCK_SETTLE_PREV").ok().as_deref() == Some("1") {
+        state.epoch = report.epoch.saturating_sub(1);
+        state.active_protocol = report.started.clone();
+        state.phase = "switched".into();
+        state.next_protocol.clear();
+        return (state, None);
+    }
+    if std::env::var("CARDINAL_MOCK_COMMIT_OTHER").ok().as_deref() == Some("1") {
+        let commit = CommitMsg {
+            epoch: report.epoch,
+            current_protocol: report.started.clone(),
+            next_protocol: report.failed.clone(),
+            wait_seconds: 0,
+            activate_at_ms: 0,
+            in_tunnel_address: state.in_tunnel_address.clone(),
+        };
+        return (state, Some(commit));
+    }
+    if std::env::var("CARDINAL_MOCK_FOLLOW_STARTED").ok().as_deref() == Some("1") {
+        let mut plan = plan.lock().unwrap();
+        plan.state.active_protocol = report.started.clone();
+        plan.state.phase = "confirming".into();
+        plan.state.next_protocol.clear();
+        let commit = CommitMsg {
+            epoch: report.epoch,
+            current_protocol: report.failed.clone(),
+            next_protocol: report.started.clone(),
+            wait_seconds: 0,
+            activate_at_ms: 0,
+            in_tunnel_address: plan.state.in_tunnel_address.clone(),
+        };
+        return (state, Some(commit));
+    }
+    (state, None)
 }
 
 fn handle(mut stream: TcpStream, psk: [u8; 32], plan: Arc<Mutex<MockPlan>>, log: Arc<Mutex<Vec<String>>>) {
@@ -83,6 +128,18 @@ fn handle(mut stream: TcpStream, psk: [u8; 32], plan: Arc<Mutex<MockPlan>>, log:
                         &Message::PollClient(crate::proto::PollClientMsg { epoch, protocol }),
                     );
                 }
+                if std::env::var("CARDINAL_MOCK_RECOMMIT").ok().as_deref() == Some("1") {
+                    let state = mock_state(&plan);
+                    let commit = CommitMsg {
+                        epoch: state.epoch,
+                        current_protocol: state.active_protocol.clone(),
+                        next_protocol: state.active_protocol.clone(),
+                        wait_seconds: 0,
+                        activate_at_ms: 0,
+                        in_tunnel_address: state.in_tunnel_address.clone(),
+                    };
+                    let _ = write_frame(&mut stream, &keys.s2c, &mut frames, &Message::Commit(commit));
+                }
             }
             Message::Ack { epoch, client } => {
                 log.lock().unwrap().push(format!("ack {epoch} {client}"));
@@ -118,22 +175,9 @@ fn handle(mut stream: TcpStream, psk: [u8; 32], plan: Arc<Mutex<MockPlan>>, log:
                         .open(path)
                         .and_then(|mut f| writeln!(f, "failure {} {} {}", r.epoch, r.failed, r.started));
                 }
-                let state = mock_state(&plan);
+                let (state, commit) = report_reply(&plan, &r);
                 let _ = write_frame(&mut stream, &keys.s2c, &mut frames, &Message::State(state));
-                if std::env::var("CARDINAL_MOCK_FOLLOW_STARTED").ok().as_deref() == Some("1") {
-                    let mut plan = plan.lock().unwrap();
-                    plan.state.active_protocol = r.started.clone();
-                    plan.state.phase = "confirming".into();
-                    plan.state.next_protocol.clear();
-                    let commit = CommitMsg {
-                        epoch: r.epoch,
-                        current_protocol: r.failed.clone(),
-                        next_protocol: r.started.clone(),
-                        wait_seconds: 0,
-                        activate_at_ms: 0,
-                        in_tunnel_address: plan.state.in_tunnel_address.clone(),
-                    };
-                    drop(plan);
+                if let Some(commit) = commit {
                     let _ = write_frame(&mut stream, &keys.s2c, &mut frames, &Message::Commit(commit));
                 }
             }
@@ -261,6 +305,18 @@ fn handle_stream<S: Read + Write>(
                         &Message::PollClient(crate::proto::PollClientMsg { epoch, protocol }),
                     );
                 }
+                if std::env::var("CARDINAL_MOCK_RECOMMIT").ok().as_deref() == Some("1") {
+                    let state = mock_state(&plan);
+                    let commit = CommitMsg {
+                        epoch: state.epoch,
+                        current_protocol: state.active_protocol.clone(),
+                        next_protocol: state.active_protocol.clone(),
+                        wait_seconds: 0,
+                        activate_at_ms: 0,
+                        in_tunnel_address: state.in_tunnel_address.clone(),
+                    };
+                    let _ = write_frame(stream, &keys.s2c, &mut frames, &Message::Commit(commit));
+                }
             }
             Message::Ack { epoch, client } => {
                 log.lock().unwrap().push(format!("ack {epoch} {client}"));
@@ -290,21 +346,9 @@ fn handle_stream<S: Read + Write>(
                         .open(path)
                         .and_then(|mut f| writeln!(f, "failure {} {} {}", r.epoch, r.failed, r.started));
                 }
-                let state = mock_state(&plan);
+                let (state, commit) = report_reply(&plan, &r);
                 let _ = write_frame(stream, &keys.s2c, &mut frames, &Message::State(state));
-                if std::env::var("CARDINAL_MOCK_FOLLOW_STARTED").ok().as_deref() == Some("1") {
-                    let mut plan = plan.lock().unwrap();
-                    plan.state.active_protocol = r.started.clone();
-                    plan.state.phase = "confirming".into();
-                    let commit = CommitMsg {
-                        epoch: r.epoch,
-                        current_protocol: r.failed.clone(),
-                        next_protocol: r.started.clone(),
-                        wait_seconds: 0,
-                        activate_at_ms: 0,
-                        in_tunnel_address: plan.state.in_tunnel_address.clone(),
-                    };
-                    drop(plan);
+                if let Some(commit) = commit {
                     let _ = write_frame(stream, &keys.s2c, &mut frames, &Message::Commit(commit));
                 }
             }

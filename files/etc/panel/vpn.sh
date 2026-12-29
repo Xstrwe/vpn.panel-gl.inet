@@ -1484,6 +1484,13 @@ cardinal_procd_registered(){ # $1 init service name; running or waiting to respa
   command -v ubus >/dev/null 2>&1 || return 1
   ubus call service list "{\"name\":\"$1\"}" 2>/dev/null | grep -q '"instances"'
 }
+cardinal_launch_fail(){ # $1 message, $2 protocol
+  case "$2" in
+    vless|socks|http) xray_stop;;
+    hy2|naive|wg|oc) nat_stop "$2";;
+  esac
+  err "$1"
+}
 cardinal_wait_gone(){ # $1 = command that succeeds while the thing is still present
   _n=0
   while eval "$1"; do
@@ -1626,45 +1633,37 @@ cardinal-launch) case "$2" in
       [ -x "$INITD/wg-quic" ] && "$INITD/wg-quic" stop >/dev/null 2>&1
       cardinal_wait_released || true
       cardinal_mark_released
-      _launch_fail(){
-        case "$2" in
-          vless|socks|http) xray_stop;;
-          hy2|naive|wg|oc) nat_stop "$2";;
-        esac
-        err "$1"
-      }
       case "$2" in
         vless|socks|http)
           if ! ( SAVE_ONLY=1 gen "$D/link.txt" "$MODE" "$2" ); then
-            _launch_fail "Xray config did not generate" "$2"
+            cardinal_launch_fail "Xray config did not generate" "$2"
           fi
           echo "$2" > $D/proto
           PROTO=$2
           AURORA_LAUNCH_ONLY=1 $INITD/xray-client start >>/tmp/xray-restart.err 2>&1 || true
-          _n=0
-          while [ "$_n" -lt 8 ]; do
+          _xw=0
+          while [ "$_xw" -lt 8 ]; do
             pidof xray >/dev/null 2>&1 && xports_up && break
             sleep 1
-            _n=$((_n+1))
+            _xw=$((_xw+1))
           done
           if ! pidof xray >/dev/null 2>&1 || ! xports_up; then
-            _launch_fail "Xray did not launch" "$2"
+            cardinal_launch_fail "Xray did not launch" "$2"
           fi
           ;;
-        hy2|naive|oc)
+        hy2|naive|oc|wg)
+          nat_set "$2"
+          nat_inst "$2" || cardinal_launch_fail "$NNAME is not installed" "$2"
+          [ -s "$NCFG" ] || cardinal_launch_fail "no saved $NNAME config" "$2"
           echo "$2" > $D/proto
           PROTO=$2
-          nat_set "$2"
-          "$INITD/$NSVC" start >/dev/null 2>&1 || true
-          if ! cardinal_procd_registered "$NSVC"; then
-            _launch_fail "$2 did not launch" "$2"
+          if [ "$2" = wg ]; then
+            AURORA_LAUNCH_ONLY=1 "$INITD/wireguard-client" start >/dev/null 2>&1 || true
+            wg_up || cardinal_launch_fail "wg did not launch" wg
+          else
+            "$INITD/$NSVC" start >/dev/null 2>&1 || true
+            cardinal_procd_registered "$NSVC" || cardinal_launch_fail "$2 did not launch" "$2"
           fi
-          ;;
-        wg)
-          echo wg > $D/proto
-          PROTO=wg
-          AURORA_LAUNCH_ONLY=1 "$INITD/wireguard-client" start >/dev/null 2>&1 || true
-          wg_up || _launch_fail "wg did not launch" wg
           ;;
       esac
       echo OK

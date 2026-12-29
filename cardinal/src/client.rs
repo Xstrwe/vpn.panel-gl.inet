@@ -305,6 +305,7 @@ struct FailureCycle {
     active: bool,
     waiting: bool,
     pending_report: bool,
+    awaiting_report_reply: bool,
     exhausted: bool,
     epoch: u64,
     asked: String,
@@ -316,6 +317,12 @@ struct FailureCycle {
 impl FailureCycle {
     fn clear(&mut self) {
         *self = Self::default();
+    }
+
+    fn clear_keep_working(&mut self) {
+        let working = self.last_working.clone();
+        self.clear();
+        self.last_working = working;
     }
 }
 
@@ -366,10 +373,23 @@ fn send_report_failure(
     }
     if write_frame(&mut sess.stream, &sess.keys.c2s, &mut sess.frames, &msg).is_err() {
         cycle.pending_report = true;
+        cycle.awaiting_report_reply = false;
         return Ok(());
     }
     cycle.pending_report = false;
+    cycle.awaiting_report_reply = true;
     Ok(())
+}
+
+fn note_report_reply(cycle: &mut FailureCycle) {
+    cycle.awaiting_report_reply = false;
+}
+
+fn keep_report_if_unanswered(cycle: &mut FailureCycle) {
+    if cycle.awaiting_report_reply {
+        cycle.pending_report = true;
+        cycle.awaiting_report_reply = false;
+    }
 }
 
 fn connect_started(
@@ -382,6 +402,7 @@ fn connect_started(
     let Some(local) = local_proto(&cycle.started) else {
         return false;
     };
+    remember_addr(cfg, local, advertised);
     let connected = switch_proto(cfg, local) && health_ok_fresh(cfg);
     if !connected {
         if !cycle.failed.iter().any(|f| f == &cycle.started) {
@@ -441,6 +462,18 @@ fn try_next_candidate(
     };
     cycle.started = started;
     cycle.waiting = true;
+    write_status(
+        cfg,
+        false,
+        "waiting for Cardinal to start the candidate",
+        &remote_proto(st_get(&vpn_status(cfg), "proto")),
+        &cycle.asked,
+        Some(cycle.epoch),
+        "switched",
+        &cycle.started,
+        0,
+        sess.via,
+    );
     send_report_failure(cfg, sess, cycle, idle)
 }
 
@@ -452,6 +485,12 @@ fn begin_failure_cycle(
     asked: &str,
     idle: Duration,
 ) -> io::Result<()> {
+    if cycle.exhausted {
+        if epoch == cycle.epoch {
+            return Ok(());
+        }
+        cycle.clear_keep_working();
+    }
     cycle.active = true;
     cycle.waiting = false;
     cycle.exhausted = false;
@@ -1311,11 +1350,10 @@ fn activate_committed(
         });
         (true, true, confirmed.is_some() && !rolled_back)
     } else {
-        set_blocked(cfg, true);
         write_status(
             cfg,
             false,
-            "no remaining protocol could be started",
+            "protocol activation failed",
             &remote_proto(st_get(&vpn_status(cfg), "proto")),
             &c.next_protocol,
             Some(c.epoch),
@@ -1324,8 +1362,6 @@ fn activate_committed(
             wait,
             sess.via,
         );
-        // write_status preserves previous ip_blocked; force true after.
-        set_blocked(cfg, true);
         (true, false, false)
     }
 }
@@ -1428,7 +1464,7 @@ fn handle_poll(
     sess: &mut Session,
     poll: &PollClientMsg,
     cycle: &mut FailureCycle,
-    idle: Duration,
+    _idle: Duration,
 ) -> io::Result<()> {
     let local = st_get(&vpn_status(cfg), "proto").to_string();
     let protocol = if local.is_empty() {
@@ -1460,13 +1496,6 @@ fn handle_poll(
             connected,
         }),
     )?;
-    if cycle.failed.iter().any(|f| f == &poll.protocol)
-        && !cycle.waiting
-        && !cycle.exhausted
-        && !cycle.active
-    {
-        begin_failure_cycle(cfg, sess, cycle, poll.epoch, &poll.protocol, idle)?;
-    }
     Ok(())
 }
 
@@ -1616,6 +1645,7 @@ fn session_loop(
                 probe_outstanding = false;
                 got_state = true;
                 last_probe = Instant::now();
+                note_report_reply(cycle);
                 apply_state(cfg, &s, sess.via, "");
                 if !once {
                     if released_epoch.map(|e| s.epoch < e).unwrap_or(false) {
@@ -1624,11 +1654,21 @@ fn session_loop(
                     if acked_epoch.map(|e| s.epoch < e).unwrap_or(false) {
                         *acked_epoch = None;
                     }
-                    if leave_waiting_for(cycle, s.epoch, &s.active_protocol)
-                        && matches!(s.phase.as_str(), "confirming" | "switched" | "idle")
+                    let settled = matches!(s.phase.as_str(), "confirming" | "switched" | "idle");
+                    let accepted_prev = cycle.waiting
+                        && !cycle.started.is_empty()
+                        && s.active_protocol == cycle.started
+                        && cycle.epoch > 0
+                        && s.epoch == cycle.epoch - 1
+                        && settled;
+                    if !accepted_prev
+                        && leave_waiting_for(cycle, s.epoch, &s.active_protocol)
+                        && settled
                     {
-                        cycle.waiting = false;
-                        cycle.active = false;
+                        cycle.clear_keep_working();
+                    }
+                    if cycle.exhausted && s.epoch != cycle.epoch {
+                        cycle.clear_keep_working();
                     }
                     if !cycle.waiting && health_ok(cfg) {
                         let proto = st_get(&vpn_status(cfg), "proto").to_string();
@@ -1639,12 +1679,13 @@ fn session_loop(
                     if cycle.waiting {
                         if !cycle.started.is_empty()
                             && s.active_protocol == cycle.started
-                            && matches!(s.phase.as_str(), "confirming" | "switched" | "idle")
+                            && settled
+                            && (s.epoch == cycle.epoch || accepted_prev)
                         {
                             if connect_started(cfg, &mut sess, cycle, &s.in_tunnel_address, idle) {
                                 sess.stream.set_timeouts(poll);
                             } else {
-                                fail_started_connect(cfg, &mut sess, cycle, s.epoch, idle)?;
+                                fail_started_connect(cfg, &mut sess, cycle, cycle.epoch, idle)?;
                             }
                         }
                     } else {
@@ -1658,21 +1699,23 @@ fn session_loop(
                                 &s.active_protocol,
                                 idle,
                             )?;
-                        } else if health_ok(cfg) {
-                            let proto = st_get(&vpn_status(cfg), "proto").to_string();
-                            if !proto.is_empty() {
-                                cycle.last_working = remote_proto(&proto);
+                        } else {
+                            if health_ok(cfg) {
+                                let proto = st_get(&vpn_status(cfg), "proto").to_string();
+                                if !proto.is_empty() {
+                                    cycle.last_working = remote_proto(&proto);
+                                }
                             }
+                            retry_confirming(cfg, &mut sess, &s);
+                            maybe_upgrade_tunnel(
+                                cfg,
+                                &mut sess,
+                                &s,
+                                &mut tunnel_next,
+                                &mut tunnel_backoff,
+                                idle,
+                            );
                         }
-                        retry_confirming(cfg, &mut sess, &s);
-                        maybe_upgrade_tunnel(
-                            cfg,
-                            &mut sess,
-                            &s,
-                            &mut tunnel_next,
-                            &mut tunnel_backoff,
-                            idle,
-                        );
                     }
                     let proto = st_get(&vpn_status(cfg), "proto").to_string();
                     if !released_now(cfg)
@@ -1684,7 +1727,8 @@ fn session_loop(
                         *acked_epoch = None;
                     }
                     let local = remote_proto(&proto);
-                    if attempted.as_ref() == Some(&attempt_of(&s))
+                    if cycle.exhausted
+                        && attempted.as_ref() == Some(&attempt_of(&s))
                         && !proto.is_empty()
                         && local_proto(&s.active_protocol).is_some()
                         && !s.active_protocol.is_empty()
@@ -1713,11 +1757,14 @@ fn session_loop(
             }
             Ok(Message::Propose(p)) => {
                 probe_outstanding = false;
+                note_report_reply(cycle);
                 // One-shot peek/poll only reads state. The daemon carries a switch through.
                 if !once {
+                    if cycle.exhausted && p.epoch != cycle.epoch {
+                        cycle.clear_keep_working();
+                    }
                     if leave_waiting_for(cycle, p.epoch, &p.next_protocol) {
-                        cycle.waiting = false;
-                        cycle.active = false;
+                        cycle.clear_keep_working();
                     }
                     if cycle.waiting && p.next_protocol == cycle.started {
                         // Release and acknowledge only. The normal connect waits
@@ -1745,10 +1792,16 @@ fn session_loop(
                 }
             }
             Ok(Message::Commit(c)) => {
+                note_report_reply(cycle);
                 if !once {
+                    if cycle.exhausted && c.epoch != cycle.epoch {
+                        cycle.clear_keep_working();
+                    }
+                    if cycle.waiting && c.epoch == cycle.epoch && c.next_protocol != cycle.started {
+                        continue;
+                    }
                     if leave_waiting_for(cycle, c.epoch, &c.next_protocol) {
-                        cycle.waiting = false;
-                        cycle.active = false;
+                        cycle.clear_keep_working();
                     }
                     if cycle.waiting && c.next_protocol == cycle.started {
                         if connect_started(cfg, &mut sess, cycle, &c.in_tunnel_address, idle) {
@@ -1784,10 +1837,7 @@ fn session_loop(
                     if health_ok(cfg) {
                         cycle.last_working = c.next_protocol.clone();
                     }
-                    cycle.failed.clear();
-                    cycle.active = false;
-                    cycle.waiting = false;
-                    cycle.exhausted = false;
+                    cycle.clear_keep_working();
                     sess.stream.set_timeouts(poll);
                     continue;
                 }
@@ -1795,12 +1845,14 @@ fn session_loop(
             }
             Ok(Message::PollClient(p)) => {
                 probe_outstanding = false;
+                note_report_reply(cycle);
                 if !once {
                     handle_poll(cfg, &mut sess, &p, cycle, idle)?;
                 }
             }
             Ok(_) => {
                 probe_outstanding = false;
+                note_report_reply(cycle);
             }
             Err(e)
                 if e.kind() == io::ErrorKind::WouldBlock
@@ -1820,6 +1872,7 @@ fn session_loop(
                     return Ok(last);
                 }
                 if e.kind() == io::ErrorKind::UnexpectedEof {
+                    keep_report_if_unanswered(cycle);
                     if got_state && !once {
                         return Ok(last);
                     }
@@ -1844,6 +1897,7 @@ fn session_loop(
                 // to push. Probe with GetState. A second timeout means the peer
                 // is gone or silent, so the daemon must reconnect.
                 if probe_outstanding {
+                    keep_report_if_unanswered(cycle);
                     if got_state && !once {
                         return Ok(last);
                     }
@@ -1863,6 +1917,7 @@ fn session_loop(
             Err(e) => {
                 // A session that already received State is a successful session.
                 // Ending it must not keep the daemon backoff climbing.
+                keep_report_if_unanswered(cycle);
                 if got_state && !once {
                     return Ok(last);
                 }
