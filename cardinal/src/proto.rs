@@ -411,8 +411,15 @@ pub fn write_frame<W: Write>(w: &mut W, key: &[u8; 32], st: &mut FrameState, msg
 }
 
 pub fn read_frame<R: Read>(r: &mut R, key: &[u8; 32], st: &mut FrameState) -> io::Result<Message> {
-    let mut buf = Vec::new();
-    read_frame_buf(r, key, st, &mut buf)
+    let mut lenb = [0u8; 2];
+    r.read_exact(&mut lenb)?;
+    let n = u16::from_be_bytes(lenb) as usize;
+    let mut frame = vec![0u8; 2 + n];
+    frame[..2].copy_from_slice(&lenb);
+    r.read_exact(&mut frame[2..])?;
+    let msg = open_frame(key, st.recv_ctr, &frame)?;
+    st.recv_ctr = st.recv_ctr.wrapping_add(1);
+    Ok(msg)
 }
 
 // Keep partial frames across read timeouts so a short poll cannot drop bytes
@@ -434,7 +441,13 @@ pub fn read_frame_buf<R: Read>(
                 return Ok(msg);
             }
         }
-        let mut tmp = [0u8; 4096];
+        let need = if buf.len() < 2 {
+            2 - buf.len()
+        } else {
+            let n = u16::from_be_bytes([buf[0], buf[1]]) as usize;
+            (2 + n).saturating_sub(buf.len()).max(1)
+        };
+        let mut tmp = vec![0u8; need.min(4096)];
         match r.read(&mut tmp) {
             Ok(0) => {
                 return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "eof"));

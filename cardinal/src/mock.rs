@@ -20,6 +20,20 @@ fn hold_silent() -> bool {
     std::env::var("CARDINAL_MOCK_HOLD").ok().as_deref() == Some("1")
 }
 
+fn mock_state(plan: &Arc<Mutex<MockPlan>>) -> StateMsg {
+    let mut state = plan.lock().unwrap().state.clone();
+    if let Ok(path) = std::env::var("CARDINAL_MOCK_STATE") {
+        if let Ok(next) = std::fs::read_to_string(&path) {
+            let next = next.trim();
+            if !next.is_empty() {
+                state.active_protocol = next.to_string();
+                state.phase = "confirming".into();
+            }
+        }
+    }
+    state
+}
+
 fn handle(mut stream: TcpStream, psk: [u8; 32], plan: Arc<Mutex<MockPlan>>, log: Arc<Mutex<Vec<String>>>) {
     let _ = stream.set_read_timeout(Some(Duration::from_secs(15)));
     let (keys, mut frames) = match server_handshake(&mut stream, &psk) {
@@ -48,7 +62,7 @@ fn handle(mut stream: TcpStream, psk: [u8; 32], plan: Arc<Mutex<MockPlan>>, log:
                         .open(path)
                         .and_then(|mut f| writeln!(f, "getstate {client}"));
                 }
-                let state = plan.lock().unwrap().state.clone();
+                let state = mock_state(&plan);
                 if write_frame(&mut stream, &keys.s2c, &mut frames, &Message::State(state)).is_err() {
                     break;
                 }
@@ -70,6 +84,15 @@ fn handle(mut stream: TcpStream, psk: [u8; 32], plan: Arc<Mutex<MockPlan>>, log:
                 if let Some(c) = commit {
                     if delay > 0 {
                         thread::sleep(Duration::from_millis(delay));
+                    }
+                    {
+                        let mut plan = plan.lock().unwrap();
+                        plan.state.active_protocol = c.next_protocol.clone();
+                        plan.state.phase = "confirming".into();
+                        plan.state.next_protocol.clear();
+                    }
+                    if let Ok(path) = std::env::var("CARDINAL_MOCK_STATE") {
+                        let _ = std::fs::write(path, format!("{}\n", c.next_protocol));
                     }
                     let _ = write_frame(&mut stream, &keys.s2c, &mut frames, &Message::Commit(c));
                 }
@@ -156,7 +179,7 @@ fn handle_stream<S: Read + Write>(
                         .open(path)
                         .and_then(|mut f| writeln!(f, "getstate {client}"));
                 }
-                let state = plan.lock().unwrap().state.clone();
+                let state = mock_state(&plan);
                 if write_frame(stream, &keys.s2c, &mut frames, &Message::State(state)).is_err() {
                     break;
                 }
@@ -178,6 +201,9 @@ fn handle_stream<S: Read + Write>(
                 if let Some(c) = commit {
                     if delay > 0 {
                         thread::sleep(Duration::from_millis(delay));
+                    }
+                    if let Ok(path) = std::env::var("CARDINAL_MOCK_STATE") {
+                        let _ = std::fs::write(path, format!("{}\n", c.next_protocol));
                     }
                     let _ = write_frame(stream, &keys.s2c, &mut frames, &Message::Commit(c));
                 }

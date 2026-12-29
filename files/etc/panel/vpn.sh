@@ -1625,8 +1625,7 @@ cardinal-route)
   fi
   echo OK
   ;;
-cardinal-activate) CARDINAL_COORD=1; export CARDINAL_COORD; proto_switch "$2";;
-cardinal-proto) case "$2" in
+cardinal-activate) case "$2" in
     vless|socks|http|hy2|naive|wg|oc)
       CARDINAL_COORD=1
       export CARDINAL_COORD
@@ -1637,10 +1636,21 @@ cardinal-proto) case "$2" in
       XRETRY_PAUSE=1
       STABLE_SECS=0
       export VLESS_AU_PROBE_TRIES VLESS_AU_PROBE_PAUSE
+      proto_switch "$2"
+      ;;
+    *) err "cardinal-activate vless|hy2|naive|wg|oc|socks|http";;
+  esac;;
+cardinal-proto) case "$2" in
+    vless|socks|http|hy2|naive|wg|oc)
+      CARDINAL_COORD=1
+      export CARDINAL_COORD
+      VLESS_AU_PROBE_TRIES=${CARDINAL_PROBE_TRIES:-2}
+      VLESS_AU_PROBE_PAUSE=${CARDINAL_PROBE_PAUSE:-1}
+      export VLESS_AU_PROBE_TRIES VLESS_AU_PROBE_PAUSE
       _budget=${CARDINAL_PROTO_BUDGET:-30}
       _t0=$(date +%s)
       cardinal_ensure_route >/dev/null 2>&1 || true
-      setsid "$0" cardinal-activate "$2" &
+      setsid sh "$0" cardinal-activate "$2" &
       _pid=$!
       while kill -0 "$_pid" 2>/dev/null; do
         if [ $(( $(date +%s) - _t0 )) -ge "$_budget" ]; then

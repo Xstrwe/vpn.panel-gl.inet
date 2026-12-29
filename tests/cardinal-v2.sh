@@ -118,11 +118,13 @@ export CARDINAL_HY2_SOCKS=127.0.0.1:$SOCKS
 export CARDINAL_DIRECT_TUNNEL=1
 export CARDINAL_TLS_INSECURE=1
 export CARDINAL_MOCK_INTUNNEL=127.0.0.1:$PORT
+export CARDINAL_MOCK_STATE=$TMP/mock-active
 export CARDINAL_CONFIRM_SECS=8
 openssl req -x509 -newkey rsa:2048 -keyout "$TMP/key.pem" -out "$TMP/cert.pem" -days 1 -nodes \
 	-subj "/CN=cardinal.test" >/dev/null 2>&1
 
 # --- in-tunnel GetState ---
+rm -f "$CARDINAL_MOCK_STATE"
 CARDINAL_MOCK_BIND=127.0.0.1:$PORT CARDINAL_MOCK_TOKEN=$TOKEN CARDINAL_MOCK_ACTIVE=naive \
 CARDINAL_MOCK_EPOCH=4 CARDINAL_MOCK_SOCKS=127.0.0.1:$SOCKS \
 	"$BIN" mock-server >"$TMP/mock.log" 2>&1 &
@@ -164,6 +166,7 @@ sleep 0.2
 : > "$TMP/vpn.log"
 echo naive > "$D/proto"
 rm -f "$D/cardinal.released"
+rm -f "$CARDINAL_MOCK_STATE"
 CARDINAL_MOCK_BIND=127.0.0.1:$PORT CARDINAL_MOCK_TOKEN=$TOKEN CARDINAL_MOCK_ACTIVE=naive \
 CARDINAL_MOCK_NEXT=vless CARDINAL_MOCK_EPOCH=5 CARDINAL_MOCK_WAIT=2 \
 CARDINAL_MOCK_SOCKS=127.0.0.1:$SOCKS \
@@ -171,6 +174,7 @@ CARDINAL_MOCK_SOCKS=127.0.0.1:$SOCKS \
 MOCK_PID=$!
 sleep 0.3
 start=$(date +%s)
+rm -f "$CARDINAL_MOCK_STATE"
 CARDINAL_MOCK_TLS=1 CARDINAL_MOCK_CERT="$TMP/cert.pem" CARDINAL_MOCK_KEY="$TMP/key.pem" \
 CARDINAL_MOCK_BIND=127.0.0.1:$FALL CARDINAL_MOCK_TOKEN=$TOKEN CARDINAL_MOCK_ACTIVE=naive \
 CARDINAL_MOCK_NEXT=vless CARDINAL_MOCK_EPOCH=5 \
@@ -205,6 +209,7 @@ MOCK_PID=
 echo naive > "$D/proto"
 rm -f "$D/cardinal.released"
 rm -f "$D/tproxy.disabled"
+rm -f "$CARDINAL_MOCK_STATE"
 CARDINAL_MOCK_TLS=1 CARDINAL_MOCK_CERT="$TMP/cert.pem" CARDINAL_MOCK_KEY="$TMP/key.pem" \
 CARDINAL_MOCK_BIND=127.0.0.1:$FALL CARDINAL_MOCK_TOKEN=$TOKEN CARDINAL_MOCK_ACTIVE=vless \
 CARDINAL_MOCK_EPOCH=6 \
@@ -269,12 +274,14 @@ TLS_PID=
 echo naive > "$D/proto"
 rm -f "$D/cardinal.released"
 rm -f "$D/tproxy.disabled"
+rm -f "$CARDINAL_MOCK_STATE"
 CARDINAL_MOCK_BIND=127.0.0.1:$PORT CARDINAL_MOCK_TOKEN=$TOKEN CARDINAL_MOCK_ACTIVE=naive \
 CARDINAL_MOCK_NEXT=wireguard CARDINAL_MOCK_EPOCH=7 CARDINAL_MOCK_WAIT=1 \
 CARDINAL_MOCK_SOCKS=127.0.0.1:$SOCKS \
 	"$BIN" mock-server >"$TMP/mock-wg.log" 2>&1 &
 MOCK_PID=$!
 sleep 0.3
+rm -f "$CARDINAL_MOCK_STATE"
 CARDINAL_MOCK_TLS=1 CARDINAL_MOCK_CERT="$TMP/cert.pem" CARDINAL_MOCK_KEY="$TMP/key.pem" \
 CARDINAL_MOCK_BIND=127.0.0.1:$FALL CARDINAL_MOCK_TOKEN=$TOKEN CARDINAL_MOCK_ACTIVE=naive \
 CARDINAL_MOCK_NEXT=wireguard CARDINAL_MOCK_EPOCH=7 \
@@ -365,12 +372,14 @@ case "\$1" in
 esac
 EOF
 chmod 755 "$TMP/vpn.sh"
+rm -f "$CARDINAL_MOCK_STATE"
 CARDINAL_MOCK_BIND=127.0.0.1:$PORT CARDINAL_MOCK_TOKEN=$TOKEN CARDINAL_MOCK_ACTIVE=openconnect \
 CARDINAL_MOCK_NEXT=hysteria2 CARDINAL_MOCK_EPOCH=15 CARDINAL_MOCK_WAIT=2 \
 CARDINAL_MOCK_SOCKS=127.0.0.1:$SOCKS \
 	"$BIN" mock-server >"$TMP/mock-die.log" 2>&1 &
 MOCK_PID=$!
 sleep 0.3
+rm -f "$CARDINAL_MOCK_STATE"
 CARDINAL_MOCK_TLS=1 CARDINAL_MOCK_CERT="$TMP/cert.pem" CARDINAL_MOCK_KEY="$TMP/key.pem" \
 CARDINAL_MOCK_BIND=127.0.0.1:$FALL CARDINAL_MOCK_TOKEN=$TOKEN CARDINAL_MOCK_ACTIVE=openconnect \
 CARDINAL_MOCK_NEXT=hysteria2 CARDINAL_MOCK_EPOCH=15 \
@@ -446,6 +455,7 @@ echo vless > "$D/proto"
 rm -f "$D/cardinal.released"
 rm -f "$D/tproxy.disabled"
 : > "$STATUS"
+rm -f "$CARDINAL_MOCK_STATE"
 CARDINAL_MOCK_HOLD=1 CARDINAL_MOCK_BIND=127.0.0.1:$PORT CARDINAL_MOCK_TOKEN=$TOKEN \
 CARDINAL_MOCK_ACTIVE=vless CARDINAL_MOCK_EPOCH=4 CARDINAL_MOCK_SOCKS=127.0.0.1:$SOCKS \
 	"$BIN" mock-server >"$TMP/mock-hold.log" 2>&1 &
@@ -478,6 +488,7 @@ sleep 0.3
 echo vless > "$D/proto"
 rm -f "$D/cardinal.released"
 : > "$TMP/vpn.log"
+rm -f "$CARDINAL_MOCK_STATE"
 CARDINAL_MOCK_BIND=127.0.0.1:$PORT CARDINAL_MOCK_TOKEN=$TOKEN CARDINAL_MOCK_ACTIVE=hysteria2 \
 CARDINAL_MOCK_EPOCH=6 CARDINAL_MOCK_SOCKS=127.0.0.1:$SOCKS \
 	"$BIN" mock-server >"$TMP/mock-recon.log" 2>&1 &
@@ -503,6 +514,7 @@ MOCK_PID=
 echo vless > "$D/proto"
 rm -f "$D/cardinal.released"
 : > "$TMP/vpn.log"
+rm -f "$CARDINAL_MOCK_STATE"
 CARDINAL_MOCK_NO_COMMIT=1 CARDINAL_MOCK_BIND=127.0.0.1:$PORT CARDINAL_MOCK_TOKEN=$TOKEN \
 CARDINAL_MOCK_ACTIVE=vless CARDINAL_MOCK_NEXT=hysteria2 CARDINAL_MOCK_EPOCH=7 CARDINAL_MOCK_WAIT=1 \
 CARDINAL_MOCK_SOCKS=127.0.0.1:$SOCKS \
@@ -526,6 +538,7 @@ echo vless > "$D/proto"
 rm -f "$D/cardinal.released"
 touch "$D/tproxy.disabled"
 : > "$TMP/vpn.log"
+rm -f "$CARDINAL_MOCK_STATE"
 CARDINAL_MOCK_TLS=1 CARDINAL_MOCK_CERT="$TMP/cert.pem" CARDINAL_MOCK_KEY="$TMP/key.pem" \
 CARDINAL_MOCK_BIND=127.0.0.1:$FALL CARDINAL_MOCK_TOKEN=$TOKEN CARDINAL_MOCK_ACTIVE=hysteria2 \
 CARDINAL_MOCK_EPOCH=8 \
@@ -570,6 +583,7 @@ case "\$1" in
 esac
 EOF
 chmod 755 "$TMP/vpn.sh"
+rm -f "$CARDINAL_MOCK_STATE"
 CARDINAL_MOCK_BIND=127.0.0.1:$PORT CARDINAL_MOCK_TOKEN=$TOKEN CARDINAL_MOCK_ACTIVE=hysteria2 \
 CARDINAL_MOCK_EPOCH=9 CARDINAL_MOCK_SOCKS=127.0.0.1:$SOCKS \
 	"$BIN" mock-server >"$TMP/mock-fail.log" 2>&1 &
@@ -630,6 +644,7 @@ import time
 print(int(time.time()*1000) + 3000)
 PY
 )
+rm -f "$CARDINAL_MOCK_STATE"
 CARDINAL_MOCK_PHASE=switched CARDINAL_MOCK_ACTIVATE_AT_MS=$act CARDINAL_MOCK_WAIT=60 \
 CARDINAL_MOCK_BIND=127.0.0.1:$PORT CARDINAL_MOCK_TOKEN=$TOKEN CARDINAL_MOCK_ACTIVE=hysteria2 \
 CARDINAL_MOCK_EPOCH=10 CARDINAL_MOCK_SOCKS=127.0.0.1:$SOCKS \
@@ -673,6 +688,7 @@ case "\$1" in
 esac
 EOF
 chmod 755 "$TMP/vpn-fail.sh"
+rm -f "$CARDINAL_MOCK_STATE"
 CARDINAL_MOCK_BIND=127.0.0.1:$PORT CARDINAL_MOCK_TOKEN=$TOKEN CARDINAL_MOCK_ACTIVE=hysteria2 \
 CARDINAL_MOCK_EPOCH=0 CARDINAL_MOCK_SOCKS=127.0.0.1:$SOCKS \
 	"$BIN" mock-server >"$TMP/mock-epoch0.log" 2>&1 &
@@ -690,6 +706,7 @@ kill "$MOCK_PID" 2>/dev/null || true
 wait "$MOCK_PID" 2>/dev/null || true
 MOCK_PID=
 sleep 0.3
+rm -f "$CARDINAL_MOCK_STATE"
 CARDINAL_MOCK_BIND=127.0.0.1:$PORT CARDINAL_MOCK_TOKEN=$TOKEN CARDINAL_MOCK_ACTIVE=naive \
 CARDINAL_MOCK_EPOCH=0 CARDINAL_MOCK_ACTIVATE_AT_MS=1 CARDINAL_MOCK_SOCKS=127.0.0.1:$SOCKS \
 	"$BIN" mock-server >"$TMP/mock-epoch1.log" 2>&1 &
@@ -714,6 +731,7 @@ echo vless > "$D/proto"
 rm -f "$D/cardinal.released"
 : > "$TMP/vpn.log"
 rm -f "$STATUS"
+rm -f "$CARDINAL_MOCK_STATE"
 CARDINAL_MOCK_BIND=127.0.0.1:$PORT CARDINAL_MOCK_TOKEN=$TOKEN CARDINAL_MOCK_ACTIVE=not-a-protocol \
 CARDINAL_MOCK_EPOCH=11 CARDINAL_MOCK_SOCKS=127.0.0.1:$SOCKS \
 	"$BIN" mock-server >"$TMP/mock-bad.log" 2>&1 &
@@ -736,6 +754,7 @@ MOCK_PID=
 rm -f "$D/proto"
 : > "$TMP/vpn.log"
 rm -f "$STATUS"
+rm -f "$CARDINAL_MOCK_STATE"
 CARDINAL_MOCK_BIND=127.0.0.1:$PORT CARDINAL_MOCK_TOKEN=$TOKEN CARDINAL_MOCK_ACTIVE=hysteria2 \
 CARDINAL_MOCK_EPOCH=12 CARDINAL_MOCK_SOCKS=127.0.0.1:$SOCKS \
 	"$BIN" mock-server >"$TMP/mock-noproto.log" 2>&1 &
@@ -761,6 +780,7 @@ rm -f "$D/cardinal.released"
 echo 0 > "$D/active_up"
 rm -f "$D/tproxy.disabled"
 : > "$TMP/vpn.log"
+rm -f "$CARDINAL_MOCK_STATE"
 CARDINAL_MOCK_TLS=1 CARDINAL_MOCK_CERT="$TMP/cert.pem" CARDINAL_MOCK_KEY="$TMP/key.pem" \
 CARDINAL_MOCK_BIND=127.0.0.1:$FALL CARDINAL_MOCK_TOKEN=$TOKEN CARDINAL_MOCK_ACTIVE=hysteria2 \
 CARDINAL_MOCK_EPOCH=13 \
@@ -789,6 +809,7 @@ echo 1 > "$D/active_up"
 echo vless > "$D/proto"
 rm -f "$D/cardinal.released"
 : > "$TMP/mock-drop.log"
+rm -f "$CARDINAL_MOCK_STATE"
 CARDINAL_MOCK_DROP=1 CARDINAL_MOCK_LOG=$TMP/mock-drop.log \
 CARDINAL_MOCK_BIND=127.0.0.1:$PORT CARDINAL_MOCK_TOKEN=$TOKEN CARDINAL_MOCK_ACTIVE=vless \
 CARDINAL_MOCK_EPOCH=14 CARDINAL_MOCK_SOCKS=127.0.0.1:$SOCKS \
@@ -815,6 +836,7 @@ TLS_PID=
 echo naive > "$D/proto"
 rm -f "$D/cardinal.released"
 rm -f "$D/tproxy.disabled" "$STATUS" "$D/cardinal-intunnel"
+rm -f "$CARDINAL_MOCK_STATE"
 CARDINAL_MOCK_TLS=1 CARDINAL_MOCK_CERT="$TMP/cert.pem" CARDINAL_MOCK_KEY="$TMP/key.pem" \
 CARDINAL_MOCK_BIND=127.0.0.1:$FALL CARDINAL_MOCK_TOKEN=$TOKEN CARDINAL_MOCK_ACTIVE=naive \
 CARDINAL_MOCK_EPOCH=16 CARDINAL_MOCK_INTUNNEL=127.0.0.1:$PORT \
@@ -828,6 +850,7 @@ while [ $i -lt 30 ]; do
 	grep -q '"via":"fallback"' "$STATUS" 2>/dev/null && break
 	i=$((i+1)); sleep 0.2
 done
+rm -f "$CARDINAL_MOCK_STATE"
 CARDINAL_MOCK_BIND=127.0.0.1:$PORT CARDINAL_MOCK_TOKEN=$TOKEN CARDINAL_MOCK_ACTIVE=naive \
 CARDINAL_MOCK_EPOCH=16 CARDINAL_MOCK_INTUNNEL=127.0.0.1:$PORT CARDINAL_MOCK_SOCKS=127.0.0.1:$SOCKS \
 	"$BIN" mock-server >"$TMP/mock-up.log" 2>&1 &
@@ -941,6 +964,7 @@ case "\$1" in
 esac
 EOF
 chmod 755 "$TMP/vpn.sh"
+rm -f "$CARDINAL_MOCK_STATE"
 CARDINAL_MOCK_BIND=127.0.0.1:$PORT CARDINAL_MOCK_TOKEN=$TOKEN CARDINAL_MOCK_ACTIVE=hysteria2 \
 CARDINAL_MOCK_EPOCH=21 CARDINAL_MOCK_SOCKS=127.0.0.1:$SOCKS \
 	"$BIN" mock-server >"$TMP/mock-health.log" 2>&1 &
@@ -999,12 +1023,13 @@ case "\$1" in
 esac
 EOF
 chmod 755 "$TMP/vpn.sh"
-CARDINAL_MOCK_BIND=127.0.0.1:$PORT CARDINAL_MOCK_TOKEN=$TOKEN \
+rm -f "$CARDINAL_MOCK_STATE"
+CARDINAL_MOCK_LOG=$TMP/mock-reset.gets CARDINAL_MOCK_BIND=127.0.0.1:$PORT CARDINAL_MOCK_TOKEN=$TOKEN \
 CARDINAL_MOCK_ACTIVE=hysteria2 CARDINAL_MOCK_EPOCH=22 CARDINAL_MOCK_SOCKS=127.0.0.1:$SOCKS \
 	"$BIN" mock-server >"$TMP/mock-reset.log" 2>&1 &
 MOCK_PID=$!
 sleep 0.3
-CARDINAL_IDLE_SECS=2 VPS_SYNC_ATTEMPT_PAUSE=0 "$BIN" daemon >"$TMP/daemon-reset.log" 2>&1 &
+CARDINAL_IDLE_SECS=30 VPS_SYNC_ATTEMPT_PAUSE=0 "$BIN" daemon >"$TMP/daemon-reset.log" 2>&1 &
 DAEMON_PID=$!
 i=0
 while [ $i -lt 40 ]; do
@@ -1014,19 +1039,73 @@ done
 sleep 2
 before=$(grep -c '^switched hy2' "$TMP/vpn.log" || true)
 touch "$D/health-ok"
+gets_before=$(grep -c '^getstate ' "$TMP/mock-reset.gets" || true)
 "$BIN" reset >/dev/null 2>&1 || true
 i=0
-while [ $i -lt 40 ]; do
+while [ $i -lt 15 ]; do
+	[ "$(grep -c '^getstate ' "$TMP/mock-reset.gets" || true)" -gt "$gets_before" ] && break
+	i=$((i+1)); sleep 0.2
+done
+gets_after=$(grep -c '^getstate ' "$TMP/mock-reset.gets" || true)
+gets_wait=$i
+i=0
+while [ $i -lt 20 ]; do
 	[ "$(grep -c '^switched hy2' "$TMP/vpn.log" || true)" -gt "$before" ] && break
 	i=$((i+1)); sleep 0.2
 done
 after=$(grep -c '^switched hy2' "$TMP/vpn.log" || true)
 kill "$DAEMON_PID" 2>/dev/null || true
 wait "$DAEMON_PID" 2>/dev/null || true
-if [ "$before" -ge 1 ] && [ "$after" -gt "$before" ]; then
+sleep 0.5
+if [ "$before" -ge 1 ] && [ "$after" -gt "$before" ] && [ "$gets_after" -gt "$gets_before" ]; then
 	ok "reset clears the daemon attempted marker while a session is open"
 else
-	bad "reset retry: before=$before after=$after log=$(tr '\n' ';' < "$TMP/vpn.log")"
+	bad "reset retry: before=$before after=$after gets=$gets_before->$gets_after log=$(tr '\n' ';' < "$TMP/vpn.log")"
+fi
+if [ "$gets_after" -gt "$gets_before" ] && [ "$gets_wait" -lt 15 ]; then
+	ok "reset sends GetState immediately instead of waiting for the idle probe"
+else
+	bad "reset getstate: before=$gets_before after=$gets_after"
+fi
+kill "$MOCK_PID" 2>/dev/null || true
+wait "$MOCK_PID" 2>/dev/null || true
+MOCK_PID=
+sleep 0.2
+
+# --- an expired confirmation window does not start a fresh 60s retry ---
+rm -f "$CARDINAL_MOCK_STATE"
+echo hy2 > "$D/proto"
+rm -f "$D/cardinal.released" "$D/tproxy.disabled"
+: > "$STATUS"
+past=$(python3 - <<'PY'
+import time
+print(int(time.time()*1000) - 120000)
+PY
+)
+rm -f "$CARDINAL_MOCK_STATE"
+CARDINAL_MOCK_TLS=1 CARDINAL_MOCK_CERT="$TMP/cert.pem" CARDINAL_MOCK_KEY="$TMP/key.pem" \
+CARDINAL_MOCK_BIND=127.0.0.1:$FALL CARDINAL_MOCK_TOKEN=$TOKEN CARDINAL_MOCK_ACTIVE=hysteria2 \
+CARDINAL_MOCK_EPOCH=23 CARDINAL_MOCK_PHASE=confirming CARDINAL_MOCK_ACTIVATE_AT_MS=$past \
+	"$BIN" mock-server >"$TMP/mock-window.log" 2>&1 &
+TLS_PID=$!
+sleep 0.4
+start=$(date +%s)
+CARDINAL_IDLE_SECS=2 CARDINAL_CONFIRM_SECS=60 "$BIN" daemon >"$TMP/daemon-window.log" 2>&1 &
+DAEMON_PID=$!
+i=0
+while [ $i -lt 40 ]; do
+	grep -q '"epoch":23' "$STATUS" 2>/dev/null && break
+	i=$((i+1)); sleep 0.2
+done
+end=$(date +%s)
+kill "$DAEMON_PID" 2>/dev/null || true
+wait "$DAEMON_PID" 2>/dev/null || true
+kill "$TLS_PID" 2>/dev/null || true
+TLS_PID=
+if grep -q '"epoch":23' "$STATUS" && [ $((end-start)) -lt 10 ]; then
+	ok "an expired confirmation window returns to following State"
+else
+	bad "confirm window: elapsed=$((end-start)) st=$(cat "$STATUS" 2>/dev/null) mock=$(cat "$TMP/mock-window.log") daemon=$(cat "$TMP/daemon-window.log")"
 fi
 kill "$MOCK_PID" 2>/dev/null || true
 MOCK_PID=

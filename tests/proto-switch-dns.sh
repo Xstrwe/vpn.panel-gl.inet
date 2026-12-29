@@ -291,4 +291,21 @@ else
 	bad "coord timeout: rc=$rc late=$( [ -f "$TMP/late-start" ] && echo yes || echo no) log=$(tr '\n' ';' < "$TMP/svc.log") err=$(cat "$TMP/err")"
 fi
 
+if grep -A16 '^cardinal-activate)' "$SH" | grep -q 'XSTART_WAIT=' \
+   && grep -A16 '^cardinal-activate)' "$SH" | grep -q 'XRESTART_MAX=' \
+   && grep -A16 '^cardinal-activate)' "$SH" | grep -q 'XRETRY_PAUSE=1' \
+   && grep -A16 '^cardinal-activate)' "$SH" | grep -q 'STABLE_SECS=0' \
+   && grep -q 'setsid sh "$0" cardinal-activate' "$SH"; then
+	ok "cardinal-activate applies the coordinated start limits in the child process"
+else
+	bad "cardinal-activate limits missing"
+fi
+rc=0
+out=$(VLESS_PANEL_DIR="$D" "$SH" cardinal-activate bogus 2>"$TMP/err") || rc=$?
+if [ "$rc" != 0 ] && printf '%s' "$out" | grep -q 'cardinal-activate'; then
+	ok "cardinal-activate rejects an unknown protocol"
+else
+	bad "cardinal-activate validation: rc=$rc err=$(cat "$TMP/err")"
+fi
+
 if [ "$fail" -eq 0 ]; then echo "All protocol switch DNS tests passed."; else echo "$fail protocol switch DNS test(s) failed." >&2; exit 1; fi

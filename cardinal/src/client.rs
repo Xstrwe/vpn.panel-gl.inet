@@ -42,13 +42,21 @@ impl Write for Stream {
 }
 
 impl Stream {
-    fn set_timeouts(&self, d: Duration) {
-        let sock = match self {
+    fn sock(&self) -> &TcpStream {
+        match self {
             Stream::Plain(s) => s,
             Stream::Tls(s) => s.get_ref(),
-        };
-        let _ = sock.set_read_timeout(Some(d));
-        let _ = sock.set_write_timeout(Some(d));
+        }
+    }
+    fn set_timeouts(&self, d: Duration) {
+        self.set_read_timeout(d);
+        self.set_write_timeout(d);
+    }
+    fn set_read_timeout(&self, d: Duration) {
+        let _ = self.sock().set_read_timeout(Some(d));
+    }
+    fn set_write_timeout(&self, d: Duration) {
+        let _ = self.sock().set_write_timeout(Some(d));
     }
 }
 
@@ -898,15 +906,12 @@ fn handle_propose(
         // A partial release still leaves services down. Record that so the
         // daemon starts the server protocol afterwards.
         mark_released(cfg);
-        *released_epoch = Some(p.epoch);
-        if !released && !released_now(cfg) {
-            return Err(io::Error::new(io::ErrorKind::Other, "release failed"));
-        }
-        // The previous fallback may have been established through the released tunnel.
-        open_fresh_fallback(cfg, sess, p.deadline_ms, idle)?;
         if !released {
             return Err(io::Error::new(io::ErrorKind::Other, "release failed"));
         }
+        *released_epoch = Some(p.epoch);
+        // The previous fallback may have been established through the released tunnel.
+        open_fresh_fallback(cfg, sess, p.deadline_ms, idle)?;
     } else if sess.via != "fallback" {
         open_fresh_fallback(cfg, sess, p.deadline_ms, idle)?;
     }
@@ -999,14 +1004,11 @@ fn confirm_in_tunnel(
                 if let Ok(Message::State(state)) =
                     read_frame_buf(&mut sess.stream, &sess.keys.s2c, &mut sess.frames, &mut sess.rx)
                 {
-                    apply_state(cfg, &state, sess.via, "");
                     remember_addr(
                         cfg,
                         local_proto(&state.active_protocol).unwrap_or(""),
                         &state.in_tunnel_address,
                     );
-                    // Keep the State for the caller. Do not rewrite status from a
-                    // confirming reply that still names the previous protocol.
                     return Some((sess, state));
                 }
             }
@@ -1033,11 +1035,8 @@ fn handle_commit(cfg: &Config, sess: &mut Session, c: &CommitMsg, idle: Duration
     if let Some((next, state)) = live {
         next.stream.set_timeouts(idle);
         *sess = next;
-        // A confirming State can still name the previous protocol. Treat only a
-        // settled idle/switched State for a different protocol as a rollback.
-        let rolled_back = !state.active_protocol.is_empty()
-            && state.active_protocol != c.next_protocol
-            && (state.phase == "idle" || state.phase == "switched");
+        // During confirming the server's active protocol is the new one.
+        let rolled_back = !state.active_protocol.is_empty() && state.active_protocol != c.next_protocol;
         if rolled_back {
             apply_state(cfg, &state, sess.via, "");
             return Ok((tried, false));
@@ -1278,12 +1277,42 @@ fn reconcile_committed(
         next.stream.set_timeouts(idle);
         *sess = next;
         apply_state(cfg, &confirmed, sess.via, "");
+        let _ = write_frame(
+            &mut sess.stream,
+            &sess.keys.c2s,
+            &mut sess.frames,
+            &Message::GetState {
+                client: cfg.client_name.clone(),
+            },
+        );
         return false;
     }
     tried
 }
 
-fn retry_confirming(cfg: &Config, sess: &mut Session, state: &StateMsg, _idle: Duration) {
+fn confirm_deadline(state: &StateMsg) -> Option<Instant> {
+    let window = confirm_window();
+    let window_ms = window.as_millis() as u64;
+    let now = crate::proto::now_ms();
+    let end = if state.activate_at_ms == 0 {
+        now.saturating_add(window_ms)
+    } else {
+        state.activate_at_ms.saturating_add(window_ms)
+    };
+    if end <= now {
+        return None;
+    }
+    let remain = (end - now).min(window_ms);
+    Some(Instant::now() + Duration::from_millis(remain))
+}
+
+fn retry_confirming(
+    cfg: &Config,
+    sess: &mut Session,
+    state: &StateMsg,
+    confirm_epoch: &mut Option<u64>,
+    confirm_until: &mut Option<Instant>,
+) {
     if state.phase != "confirming" || sess.via != "fallback" || released_now(cfg) || !vpn_on(cfg) {
         return;
     }
@@ -1291,7 +1320,16 @@ fn retry_confirming(cfg: &Config, sess: &mut Session, state: &StateMsg, _idle: D
     if local.is_empty() || remote_proto(&local) != state.active_protocol {
         return;
     }
-    let deadline = Instant::now() + confirm_window();
+    if *confirm_epoch != Some(state.epoch) {
+        *confirm_epoch = Some(state.epoch);
+        *confirm_until = confirm_deadline(state);
+    }
+    let Some(deadline) = *confirm_until else {
+        return;
+    };
+    if Instant::now() >= deadline {
+        return;
+    }
     if let Some((next, confirmed)) = confirm_in_tunnel(
         cfg,
         &local,
@@ -1300,9 +1338,16 @@ fn retry_confirming(cfg: &Config, sess: &mut Session, state: &StateMsg, _idle: D
         Duration::from_secs(1),
         false,
     ) {
-        next.stream.set_timeouts(Duration::from_secs(1));
         *sess = next;
         apply_state(cfg, &confirmed, sess.via, "");
+        let _ = write_frame(
+            &mut sess.stream,
+            &sess.keys.c2s,
+            &mut sess.frames,
+            &Message::GetState {
+                client: cfg.client_name.clone(),
+            },
+        );
     }
 }
 
@@ -1399,13 +1444,27 @@ fn session_loop(
     let mut tunnel_backoff = 2u64;
     let mut tunnel_next = Instant::now();
     let mut last_probe = Instant::now();
+    let mut confirm_epoch = None;
+    let mut confirm_until = None;
     loop {
+        sess.stream.set_read_timeout(poll);
+        sess.stream.set_write_timeout(idle);
         if !once && user_vpn_off(cfg) {
             return Ok(last);
         }
         if !once && cfg.panel_dir.join("cardinal-retry").exists() {
             *attempted = None;
             let _ = fs::remove_file(cfg.panel_dir.join("cardinal-retry"));
+            write_frame(
+                &mut sess.stream,
+                &sess.keys.c2s,
+                &mut sess.frames,
+                &Message::GetState {
+                    client: cfg.client_name.clone(),
+                },
+            )?;
+            probe_outstanding = true;
+            last_probe = Instant::now();
         }
         match read_frame_buf(
             &mut sess.stream,
@@ -1427,7 +1486,7 @@ fn session_loop(
                         // Activation failed. Drop this session and follow State on fallback.
                         return Ok(s);
                     }
-                    retry_confirming(cfg, &mut sess, &s, idle);
+                    retry_confirming(cfg, &mut sess, &s, &mut confirm_epoch, &mut confirm_until);
                     maybe_upgrade_tunnel(
                         cfg,
                         &mut sess,
@@ -1444,7 +1503,6 @@ fn session_loop(
                     {
                         *released_epoch = None;
                     }
-                    let proto = st_get(&vpn_status(cfg), "proto").to_string();
                     let local = remote_proto(&proto);
                     if attempted.as_ref() == Some(&attempt_of(&s))
                         && !proto.is_empty()
