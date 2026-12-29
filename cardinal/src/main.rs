@@ -96,7 +96,9 @@ fn main() {
                             .ok()
                             .and_then(|v| v.parse().ok())
                             .unwrap_or(0),
-                        client_profile: env::var("CARDINAL_MOCK_PROFILE").unwrap_or_default(),
+                        client_profile: env::var("CARDINAL_MOCK_COMMIT_PROFILE")
+                            .or_else(|_| env::var("CARDINAL_MOCK_PROFILE"))
+                            .unwrap_or_default(),
                     })
                 },
                 commit_delay_ms: 50,

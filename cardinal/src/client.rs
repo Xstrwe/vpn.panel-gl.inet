@@ -1980,7 +1980,7 @@ fn session_loop(
                             &mut failed_profiles,
                         )?
                     };
-                    if changed {
+                    if changed && !(cycle.waiting && c.next_protocol == cycle.started) {
                         if let Some(local) = local_proto(&c.next_protocol) {
                             if protocol_running(cfg, local) {
                                 let _ = switch_proto(cfg, local);

@@ -191,6 +191,11 @@ fn handle(
                     if let Ok(path) = std::env::var("CARDINAL_MOCK_STATE") {
                         let _ = std::fs::write(path, format!("{}\n", c.next_protocol));
                     }
+                    {
+                        let mut plan = plan.lock().unwrap();
+                        plan.state.protocol_port = c.protocol_port;
+                        plan.state.client_profile = c.client_profile.clone();
+                    }
                     let _ = write_frame(&mut stream, &keys.s2c, &mut frames, &Message::Commit(c));
                 }
             }
@@ -369,6 +374,11 @@ fn handle_stream<S: Read + Write>(
                     }
                     if let Ok(path) = std::env::var("CARDINAL_MOCK_STATE") {
                         let _ = std::fs::write(path, format!("{}\n", c.next_protocol));
+                    }
+                    {
+                        let mut plan = plan.lock().unwrap();
+                        plan.state.protocol_port = c.protocol_port;
+                        plan.state.client_profile = c.client_profile.clone();
                     }
                     let _ = write_frame(stream, &keys.s2c, &mut frames, &Message::Commit(c));
                 }

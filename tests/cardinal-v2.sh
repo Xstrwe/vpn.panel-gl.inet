@@ -1661,10 +1661,6 @@ CARDINAL_MOCK_ACTIVE=vless CARDINAL_MOCK_EPOCH=92 CARDINAL_MOCK_SOCKS=127.0.0.1:
 	"$BIN" mock-server >"$TMP/mock-retry.err" 2>&1 &
 MOCK_PID=$!
 sleep 0.2
-echo $$ > "$TMP/daemon.pid"
-# peek refuses to run unless the daemon is recorded as running.
-if [ -f /tmp/cardinal-sync.pid ]; then cp /tmp/cardinal-sync.pid "$TMP/old.pid"; fi
-# The daemon pid file lives beside the status path only if the client writes one.
 CARDINAL_IDLE_SECS=1 "$BIN" daemon >"$TMP/daemon-retry.log" 2>&1 &
 DAEMON_PID=$!
 sleep 2
@@ -1677,18 +1673,125 @@ else
 	bad "store retries: $stores log=$(tr '\n' ';' < "$TMP/vpn.log")"
 fi
 : > "$TMP/vpn.log"
+rm -f "$STATUS"
 CARDINAL_IDLE_SECS=1 "$BIN" daemon >"$TMP/daemon-peek.log" 2>&1 &
 DAEMON_PID=$!
-sleep 0.4
+sleep 0.5
+before=$(grep -c '^stored' "$TMP/vpn.log" || true)
+rm -f "$STATUS"
 CARDINAL_IDLE_SECS=1 "$BIN" peek >"$TMP/peek-store.log" 2>&1 || true
+after=$(grep -c '^stored' "$TMP/vpn.log" || true)
 kill "$DAEMON_PID" 2>/dev/null || true
 wait "$DAEMON_PID" 2>/dev/null || true
-if [ "$(grep -c '^stored' "$TMP/vpn.log" || true)" -le 1 ]; then
-	ok "peek does not store Cardinal connection settings"
+if [ -s "$STATUS" ] && [ "$after" -eq "$before" ]; then
+	ok "peek runs a Cardinal session and does not store connection settings"
 else
-	bad "peek stored: $(tr '\n' ';' < "$TMP/vpn.log")"
+	bad "peek store: before=$before after=$after status=$(cat "$STATUS" 2>/dev/null) log=$(tr '\n' ';' < "$TMP/vpn.log")"
 fi
 kill "$MOCK_PID" 2>/dev/null || true
 MOCK_PID=
+sleep 0.2
+
+# --- a changed profile on the running protocol restarts it through cardinal-proto ---
+: > "$TMP/vpn.log"
+rm -f "$D/cardinal-profile.vless"
+cat > "$TMP/vpn.sh" <<EOF
+#!/bin/sh
+echo "\$*" >> "$TMP/vpn.log"
+case "\$1" in
+  status) echo proto=vless; echo running=1; echo active_up=1; echo inst_xray=1 ;;
+  health) echo ok ;;
+  cardinal-store) echo stored >> "$TMP/vpn.log" ;;
+  cardinal-proto) echo restarted "\$2" >> "$TMP/vpn.log" ;;
+esac
+EOF
+chmod 755 "$TMP/vpn.sh"
+CARDINAL_MOCK_PROFILE='{"protocol":"vless","port":443,"format":"uri","config":"vless://changed@cardinal.invalid:443?security=none#n","host":""}' \
+CARDINAL_MOCK_PORT=443 CARDINAL_MOCK_BIND=127.0.0.1:$PORT CARDINAL_MOCK_TOKEN=$TOKEN \
+CARDINAL_MOCK_ACTIVE=vless CARDINAL_MOCK_EPOCH=93 CARDINAL_MOCK_SOCKS=127.0.0.1:$SOCKS \
+	"$BIN" mock-server >"$TMP/mock-restart.err" 2>&1 &
+MOCK_PID=$!
+sleep 0.2
+CARDINAL_IDLE_SECS=1 "$BIN" daemon >"$TMP/daemon-restart.log" 2>&1 &
+DAEMON_PID=$!
+i=0
+while [ $i -lt 20 ]; do
+	grep -q '^restarted vless' "$TMP/vpn.log" && break
+	i=$((i+1)); sleep 0.2
+done
+kill "$DAEMON_PID" 2>/dev/null || true
+wait "$DAEMON_PID" 2>/dev/null || true
+if grep -q '^stored' "$TMP/vpn.log" && grep -q '^restarted vless' "$TMP/vpn.log"; then
+	ok "a changed profile on the running protocol restarts it with cardinal-proto"
+else
+	bad "profile restart: $(tr '\n' ';' < "$TMP/vpn.log")"
+fi
+kill "$MOCK_PID" 2>/dev/null || true
+MOCK_PID=
+sleep 0.2
+
+# --- CommitSwitch restarts an already running protocol once before confirming ---
+: > "$TMP/vpn.log"
+rm -f "$D/cardinal-profile.vless" "$CARDINAL_MOCK_STATE"
+echo 1 > "$D/cardinal.released"
+cat > "$TMP/vpn.sh" <<EOF
+#!/bin/sh
+echo "\$*" >> "$TMP/vpn.log"
+case "\$1" in
+  status) echo proto=vless; echo running=1; echo active_up=1; echo inst_xray=1 ;;
+  health) echo ok ;;
+  cardinal-store) echo stored >> "$TMP/vpn.log" ;;
+  cardinal-proto) echo restarted "\$2" >> "$TMP/vpn.log" ;;
+esac
+EOF
+chmod 755 "$TMP/vpn.sh"
+CARDINAL_MOCK_COMMIT_PROFILE='{"protocol":"vless","port":443,"format":"uri","config":"vless://commit@cardinal.invalid:443?security=none#n","host":""}' \
+CARDINAL_MOCK_PORT=443 CARDINAL_MOCK_NEXT=vless CARDINAL_MOCK_BIND=127.0.0.1:$PORT CARDINAL_MOCK_TOKEN=$TOKEN \
+CARDINAL_MOCK_ACTIVE=naive CARDINAL_MOCK_EPOCH=94 CARDINAL_MOCK_SOCKS=127.0.0.1:$SOCKS \
+	"$BIN" mock-server >"$TMP/mock-commit-restart.err" 2>&1 &
+MOCK_PID=$!
+CARDINAL_MOCK_TLS=1 CARDINAL_MOCK_CERT="$TMP/cert.pem" CARDINAL_MOCK_KEY="$TMP/key.pem" \
+CARDINAL_MOCK_COMMIT_PROFILE='{"protocol":"vless","port":443,"format":"uri","config":"vless://commit@cardinal.invalid:443?security=none#n","host":""}' \
+CARDINAL_MOCK_PORT=443 CARDINAL_MOCK_NEXT=vless CARDINAL_MOCK_BIND=127.0.0.1:$FALL CARDINAL_MOCK_TOKEN=$TOKEN \
+CARDINAL_MOCK_ACTIVE=naive CARDINAL_MOCK_EPOCH=94 \
+	"$BIN" mock-server >"$TMP/tls-commit-restart.err" 2>&1 &
+TLS_PID=$!
+sleep 0.3
+CARDINAL_IDLE_SECS=1 "$BIN" daemon >"$TMP/daemon-commit-restart.log" 2>&1 &
+DAEMON_PID=$!
+i=0
+while [ $i -lt 25 ]; do
+	grep -q '^restarted vless' "$TMP/vpn.log" && break
+	i=$((i+1)); sleep 0.2
+done
+kill "$DAEMON_PID" 2>/dev/null || true
+wait "$DAEMON_PID" 2>/dev/null || true
+restarts=$(grep -c '^restarted vless' "$TMP/vpn.log" || true)
+if [ "$restarts" -ge 1 ] && grep -q 'cardinal-store vless' "$TMP/vpn.log"; then
+	ok "CommitSwitch restarts an already running protocol once before confirming"
+else
+	bad "commit restart: $restarts log=$(tr '\n' ';' < "$TMP/vpn.log")"
+fi
+kill "$TLS_PID" "$MOCK_PID" 2>/dev/null || true
+TLS_PID=
+MOCK_PID=
+
+# --- VLESS validation does not need DNS, and a failed port update leaves no temp files ---
+printf 'vless://11111111-2222-3333-4444-555555555555@no-such-cardinal.invalid:443?security=none&type=tcp#n\n' > "$ST/vless-host"
+chmod 600 "$ST/vless-host"
+if store_env vless "$ST/vless-host" >/dev/null && grep -q 'no-such-cardinal.invalid' "$ST/panel/link.txt"; then
+	ok "a VLESS profile with an unresolvable hostname is still stored"
+else
+	bad "unresolvable vless store"
+fi
+EMPTY=$(mktemp -d)
+printf 'port=9444\n' > "$ST/port"
+rm -f "$ST/hy/client.yaml" "$ST/panel/hy2.txt"
+if ! TMPDIR="$EMPTY" store_env hy2 "$ST/port" >/dev/null 2>&1 && [ -z "$(ls -A "$EMPTY")" ]; then
+	ok "a failed port update leaves no temporary files"
+else
+	bad "temp leftovers: $(ls -A "$EMPTY" 2>/dev/null)"
+fi
+rm -rf "$EMPTY"
 
 if [ "$fail" -eq 0 ]; then echo "All Cardinal v2 tests passed."; else echo "$fail Cardinal v2 test(s) failed." >&2; exit 1; fi

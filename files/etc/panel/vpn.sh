@@ -451,7 +451,9 @@ gen(){ # $1 linkfile $2 mode $3 proto   (Xray family only: vless, socks, http)
   else IP=$(nslookup "$H" 2>/dev/null | awk '/^Name:/{n=1} n&&/^Address/{print $NF}' | grep -E '^[0-9]+(\.[0-9]+){3}$' | head -1)
   fi
   [ -n "$IP" ] || err "Could not resolve the server IP $H"
+  umask 077
   printf '%s\n' "$L" > /tmp/vless.link
+  chmod 600 /tmp/vless.link
   ucode $D/gen.uc /tmp/vless.link "$IP" "$2" > /tmp/vless.json 2>/tmp/vless.err || err "$(cat /tmp/vless.err)"
   if [ -z "${VLESS_AU_SKIP_XRAY_TEST:-}" ]; then
     XRAY_LOCATION_ASSET=/usr/share/xray xray run -test -c /tmp/vless.json >/tmp/vless.err 2>&1 || err "Xray rejected the config: $(tail -3 /tmp/vless.err)"
@@ -875,20 +877,17 @@ merge_proxy_cfg(){
 }
 
 cardinal_tmp(){
-  _t=$(mktemp)
+  _t=$(mktemp "${CARDINAL_STORE_DIR:-${TMPDIR:-/tmp}}/cardinal.XXXXXX")
   chmod 600 "$_t"
   echo "$_t"
 }
-cardinal_validate_vless(){ # $1 link file; does not touch config.json or proto
+cardinal_validate_vless(){ # $1 link file; does not touch config.json or proto, and does not use DNS
+  export VLESS_PANEL_DIR="$D"
   _vl=$(tr -d '\r\n ' < "$1")
   case "$_vl" in vless://*) ;; *) return 1;; esac
-  _vh=$(echo "$_vl" | sed -E 's#^vless://[^@]+@\[?([^]:/?#]+)\]?:.*#\1#')
-  if echo "$_vh" | grep -qE '^[0-9]+(\.[0-9]+){3}$'; then _vip=$_vh
-  else _vip=$(resolve_host_ip "$_vh"); fi
-  [ -n "$_vip" ] || return 1
   _vf=$(cardinal_tmp)
   printf '%s\n' "$_vl" > "$_vf"
-  ucode "$D/gen.uc" "$_vf" "$_vip" "${MODE:-ru}" >/dev/null 2>"$_vf.err" || { rm -f "$_vf" "$_vf.err"; return 1; }
+  ucode "$D/gen.uc" "$_vf" "192.0.2.1" "${MODE:-ru}" >/dev/null 2>"$_vf.err" || { rm -f "$_vf" "$_vf.err"; return 1; }
   rm -f "$_vf" "$_vf.err"
   return 0
 }
@@ -1657,23 +1656,25 @@ cardinal-store) # $2 protocol, $3 mode-600 file; store only, do not start or swi
   case "$2" in vless|hy2|naive|wg|oc) ;; *) err "cardinal-store vless|hy2|naive|wg|oc <file>";; esac
   [ -f "$3" ] || err "cardinal-store needs a settings file"
   _bak=
-  _ocf=
-  _cleanup_store(){ rm -f "$_ocf"; [ -n "$_bak" ] && rm -rf "$_bak"; }
+  CARDINAL_STORE_DIR=$(mktemp -d)
+  chmod 700 "$CARDINAL_STORE_DIR"
+  export CARDINAL_STORE_DIR
+  _cleanup_store(){
+    rm -rf "$CARDINAL_STORE_DIR"
+    [ -n "$_bak" ] && rm -rf "$_bak"
+    [ "$2" = hy2 ] && rm -f /tmp/hy2.link /tmp/hy2.yaml
+  }
   trap '_cleanup_store' EXIT
   if grep -q '^port=[0-9][0-9]*$' "$3" && [ "$(wc -l < "$3")" -le 1 ]; then
     if [ "$2" != vless ]; then
       _bak=$(mktemp -d)
       nat_set "$2"
       nat_bak "$2" "$_bak"
-    else
-      cp "$D/link.txt" "$D/link.txt.bak" 2>/dev/null || true
     fi
     if ! ( cardinal_store_port "$2" "$(sed -n 's/^port=//p' "$3")" ); then
-      [ "$2" = vless ] && [ -f "$D/link.txt.bak" ] && mv "$D/link.txt.bak" "$D/link.txt"
       [ "$2" != vless ] && nat_rst "$2" "$_bak"
       err "could not update the $2 port"
     fi
-    rm -f "$D/link.txt.bak"
     echo OK
     exit 0
   fi
