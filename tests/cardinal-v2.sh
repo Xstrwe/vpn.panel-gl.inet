@@ -608,7 +608,7 @@ sleep 5
 kill "$DAEMON_PID" 2>/dev/null || true
 wait "$DAEMON_PID" 2>/dev/null || true
 tries=$(grep -c '^switched hy2' "$TMP/vpn.log" || true)
-if [ "$tries" -eq 1 ] && grep -q 'no protocol passed health after 3 attempts' "$STATUS"; then
+if [ "$tries" -eq 1 ] && grep -q 'no remaining protocol could be started' "$STATUS"; then
 	ok "a failed committed-protocol activation tries that protocol once"
 else
 	bad "activation retries: tries=$tries log=$(tr '\n' ';' < "$TMP/vpn.log") st=$(cat "$STATUS" 2>/dev/null)"
@@ -1091,14 +1091,14 @@ sleep 0.2
 
 # --- a failed committed start reports a launched candidate and waits for Cardinal ---
 : > "$TMP/vpn.log"
-echo vless > "$D/proto"
+echo naive > "$D/proto"
 rm -f "$D/cardinal.released" "$CARDINAL_MOCK_STATE"
 cat > "$TMP/vpn.sh" <<EOF
 #!/bin/sh
 D="$D"
 log="$TMP/vpn.log"
 echo "\$*" >> "\$log"
-proto=\$(cat "\$D/proto" 2>/dev/null || echo vless)
+proto=\$(cat "\$D/proto" 2>/dev/null || echo naive)
 case "\$1" in
   status)
     echo inst_xray=1
@@ -1134,7 +1134,8 @@ CARDINAL_MOCK_EPOCH=41 CARDINAL_MOCK_SOCKS=127.0.0.1:$SOCKS \
 MOCK_PID=$!
 sleep 0.3
 CARDINAL_MOCK_TLS=1 CARDINAL_MOCK_CERT="$TMP/cert.pem" CARDINAL_MOCK_KEY="$TMP/key.pem" \
-CARDINAL_MOCK_FOLLOW_STARTED=1 CARDINAL_MOCK_BIND=127.0.0.1:$FALL CARDINAL_MOCK_TOKEN=$TOKEN \
+CARDINAL_MOCK_LOG=$TMP/mock-report.log CARDINAL_MOCK_FOLLOW_STARTED=1 \
+CARDINAL_MOCK_BIND=127.0.0.1:$FALL CARDINAL_MOCK_TOKEN=$TOKEN \
 CARDINAL_MOCK_ACTIVE=hysteria2 CARDINAL_MOCK_EPOCH=41 \
 	"$BIN" mock-server >"$TMP/tls-report.log" 2>&1 &
 TLS_PID=$!
@@ -1213,5 +1214,16 @@ else
 fi
 kill "$MOCK_PID" 2>/dev/null || true
 MOCK_PID=
+
+# --- launch-only xray and wireguard skip steering and DNS ---
+if grep -q 'AURORA_LAUNCH_ONLY' "$ROOT/files/etc/init.d/xray-client" \
+   && grep -q 'AURORA_LAUNCH_ONLY' "$ROOT/files/etc/init.d/wireguard-client" \
+   && grep -q 'wg_quic_start_nowait' "$ROOT/files/etc/init.d/wireguard-client" \
+   && grep -A40 '^cardinal-launch)' "$ROOT/files/etc/panel/vpn.sh" | grep -q 'cardinal_mark_released' \
+   && grep -A40 '^cardinal-launch)' "$ROOT/files/etc/panel/vpn.sh" | grep -q 'AURORA_LAUNCH_ONLY=1'; then
+	ok "launch-only xray and WireGuard skip steering and DNS"
+else
+	bad "launch-only mode missing"
+fi
 
 if [ "$fail" -eq 0 ]; then echo "All Cardinal v2 tests passed."; else echo "$fail Cardinal v2 test(s) failed." >&2; exit 1; fi

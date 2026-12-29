@@ -160,4 +160,14 @@ else
 	bad "activation order ($o | $(tr '\n' ';' < "$TMP/order.log"))"
 fi
 
+echo '{"protocol":"wireguard","settings":{"secretKey":"SECRET","address":["10.8.0.2/32"],"mtu":1420,"dns":["10.8.0.1"],"peers":[{"publicKey":"PUB","endpoint":"192.0.2.40:51820","allowedIPs":["0.0.0.0/0"]}]}}' > "$TMP/wg.json"
+: > "$TMP/calls.log"
+rm -f "$TMP/dns/aurora-wireguard-dns.conf"
+if AURORA_LAUNCH_ONLY=1 run_wg start && [ ! -e "$TMP/dns/aurora-wireguard-dns.conf" ] \
+   && ! grep -q 'dnsmasq' "$TMP/calls.log" && grep -q 'ip link add wg-aurora' "$TMP/calls.log"; then
+	ok "launch-only WireGuard brings the interface up and does not apply DNS"
+else
+	bad "launch-only dns: $(tr '\n' ';' < "$TMP/calls.log")"
+fi
+
 if [ "$fail" -eq 0 ]; then echo "All WireGuard DNS tests passed."; else echo "$fail WireGuard DNS test(s) failed." >&2; exit 1; fi

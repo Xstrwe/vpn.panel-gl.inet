@@ -250,6 +250,39 @@ wg_quic_stop() {
 	return 0
 }
 
+wg_quic_start_nowait() {
+	_qp=$(wg_quic_value Andromeda-QUIC-Port)
+	_qs=$(wg_quic_value Andromeda-QUIC-SNI)
+	_qk=$(wg_quic_value Andromeda-QUIC-Secret)
+	case "$_qp" in ''|*[!0-9]*) wg_fail "Andromeda-QUIC-Port is missing or invalid"; return 1;; esac
+	[ "$_qp" -ge 1 ] && [ "$_qp" -le 65535 ] || { wg_fail "Andromeda-QUIC-Port is missing or invalid"; return 1; }
+	case "$_qs" in ''|*[!A-Za-z0-9.-]*) wg_fail "Andromeda-QUIC-SNI is missing or invalid"; return 1;; esac
+	[ -n "$_qk" ] || { wg_fail "Andromeda-QUIC-Secret is missing or invalid"; return 1; }
+	[ -x "$QUIC_BIN" ] || { wg_fail "quic-udp is not installed ($QUIC_BIN)"; return 1; }
+	[ -x "$QUIC_INIT" ] || { wg_fail "wg-quic is not installed ($QUIC_INIT)"; return 1; }
+	_ep=$(jq -r '.settings.peers[0].endpoint // empty' "$WGJ" 2>/dev/null)
+	[ -n "$_ep" ] || { wg_fail "WireGuard peer has no endpoint for QUIC"; return 1; }
+	_resolved=$(wg_resolve "$_ep") || { wg_fail "cannot resolve the WireGuard endpoint $_ep"; return 1; }
+	_ip=${_resolved%:*}
+	_wgport=${_ep##*:}
+	case "$_wgport" in ''|*[!0-9]*) wg_fail "WireGuard endpoint port is invalid"; return 1;; esac
+	wg_quic_stop
+	(
+		umask 077
+		{
+			printf '{"server":"%s:%s","sni":"%s","wireguard_port":%s,"local_port":%s,"secret":"' \
+				"$_ip" "$_qp" "$_qs" "$_wgport" "$QUIC_LOCAL_PORT"
+			wg_json_escape "$_qk"
+			printf '"}\n'
+		} > "$QUIC_SETTINGS"
+	) || { wg_fail "cannot write the QUIC settings"; return 1; }
+	chmod 600 "$QUIC_SETTINGS" || return 1
+	rm -f "$QUIC_READY"
+	AURORA_QUIC_UDP="$QUIC_BIN" AURORA_QUIC_SETTINGS="$QUIC_SETTINGS" \
+		"$QUIC_INIT" start >/dev/null 2>&1 || { wg_quic_stop; wg_fail "wg-quic did not start"; return 1; }
+	return 0
+}
+
 wg_quic_start() {
 	_qp=$(wg_quic_value Andromeda-QUIC-Port)
 	_qs=$(wg_quic_value Andromeda-QUIC-SNI)
@@ -313,7 +346,12 @@ start() {
 	done
 	_quic=0
 	if wg_quic_mode; then
-		wg_quic_start || { wg_down; return 1; }
+		if [ -n "${AURORA_LAUNCH_ONLY:-}" ]; then
+			# Launch-only starts the helper but does not wait for QUIC readiness.
+			wg_quic_start_nowait || { wg_down; return 1; }
+		else
+			wg_quic_start || { wg_down; return 1; }
+		fi
 		_quic=1
 		_first=$(jq -r '.settings.peers[0].endpoint // empty' "$WGJ")
 		_map=$(printf '%s' "$_map" | jq -c --arg k "$_first" --arg v "127.0.0.1:$QUIC_LOCAL_PORT" '. + {($k):$v}')
@@ -336,7 +374,9 @@ start() {
 	ip link set dev "$WGIF" mtu "$_mtu" up 2>/dev/null || { wg_down; wg_fail "cannot bring $WGIF up"; return 1; }
 	ip route replace default dev "$WGIF" table "$WGTABLE" 2>/dev/null || { wg_down; wg_fail "cannot add the route (table $WGTABLE)"; return 1; }
 	ip rule add oif "$WGIF" lookup "$WGTABLE" pref "$WGTABLE" 2>/dev/null || { wg_down; wg_fail "cannot add the policy rule: ip-full is required"; return 1; }
-	wg_dns_up || { wg_down; wg_fail "cannot apply the WireGuard DNS servers"; return 1; }
+	if [ -z "${AURORA_LAUNCH_ONLY:-}" ]; then
+		wg_dns_up || { wg_down; wg_fail "cannot apply the WireGuard DNS servers"; return 1; }
+	fi
 	return 0
 }
 

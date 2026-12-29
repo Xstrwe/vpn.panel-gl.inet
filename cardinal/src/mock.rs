@@ -283,6 +283,13 @@ fn handle_stream<S: Read + Write>(
                     "failure {} {} {}",
                     r.epoch, r.failed, r.started
                 ));
+                if let Ok(path) = std::env::var("CARDINAL_MOCK_LOG") {
+                    let _ = std::fs::OpenOptions::new()
+                        .create(true)
+                        .append(true)
+                        .open(path)
+                        .and_then(|mut f| writeln!(f, "failure {} {} {}", r.epoch, r.failed, r.started));
+                }
                 let state = mock_state(&plan);
                 let _ = write_frame(stream, &keys.s2c, &mut frames, &Message::State(state));
                 if std::env::var("CARDINAL_MOCK_FOLLOW_STARTED").ok().as_deref() == Some("1") {

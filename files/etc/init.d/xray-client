@@ -16,7 +16,7 @@ start_service() {
   # Naive or WireGuard active, a manually started Xray must not steer traffic.
   case "$(cat /etc/xray/proto 2>/dev/null)" in
     hy2|naive|wg) /etc/xray/tproxy.sh down;;
-    *) if [ -f /etc/xray/tproxy.disabled ]; then /etc/xray/tproxy.sh down; else /etc/xray/tproxy.sh up; fi;;
+    *) if [ -n "${AURORA_LAUNCH_ONLY:-}" ] || [ -f /etc/xray/tproxy.disabled ]; then /etc/xray/tproxy.sh down; else /etc/xray/tproxy.sh up; fi;;
   esac
 }
 stop_service() {

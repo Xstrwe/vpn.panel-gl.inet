@@ -1480,6 +1480,10 @@ cardinal_mark_released(){
 cardinal_clear_released(){
   rm -f "$D/cardinal.released" /tmp/cardinal-released
 }
+cardinal_procd_registered(){ # $1 init service name; running or waiting to respawn
+  command -v ubus >/dev/null 2>&1 || return 1
+  ubus call service list "{\"name\":\"$1\"}" 2>/dev/null | grep -q '"instances"'
+}
 cardinal_wait_gone(){ # $1 = command that succeeds while the thing is still present
   _n=0
   while eval "$1"; do
@@ -1614,21 +1618,53 @@ cardinal-launch) case "$2" in
     vless|socks|http|hy2|naive|wg|oc)
       CARDINAL_COORD=1
       export CARDINAL_COORD
+      # Same cleanup as release: stop every running protocol, keep cardinal.released.
+      $D/tproxy.sh down >/dev/null 2>&1 || true
+      xstop
+      [ -x "$INITD/xray-client" ] && "$INITD/xray-client" disable >/dev/null 2>&1
+      for _q in hy2 naive wg oc; do nat_stop "$_q"; done
+      [ -x "$INITD/wg-quic" ] && "$INITD/wg-quic" stop >/dev/null 2>&1
+      cardinal_wait_released || true
+      cardinal_mark_released
+      _launch_fail(){
+        case "$2" in
+          vless|socks|http) xray_stop;;
+          hy2|naive|wg|oc) nat_stop "$2";;
+        esac
+        err "$1"
+      }
       case "$2" in
         vless|socks|http)
-          SAVE_ONLY=1
-          gen "$D/link.txt" "$MODE" "$2" || true
-          SAVE_ONLY=
+          if ! ( SAVE_ONLY=1 gen "$D/link.txt" "$MODE" "$2" ); then
+            _launch_fail "Xray config did not generate" "$2"
+          fi
           echo "$2" > $D/proto
           PROTO=$2
-          $INITD/xray-client start >>/tmp/xray-restart.err 2>&1 || true
-          pidof xray >/dev/null 2>&1 || err "Xray did not launch"
+          AURORA_LAUNCH_ONLY=1 $INITD/xray-client start >>/tmp/xray-restart.err 2>&1 || true
+          _n=0
+          while [ "$_n" -lt 8 ]; do
+            pidof xray >/dev/null 2>&1 && xports_up && break
+            sleep 1
+            _n=$((_n+1))
+          done
+          if ! pidof xray >/dev/null 2>&1 || ! xports_up; then
+            _launch_fail "Xray did not launch" "$2"
+          fi
           ;;
-        hy2|naive|wg|oc)
+        hy2|naive|oc)
           echo "$2" > $D/proto
           PROTO=$2
-          nat_start "$2" 0 || err "$2 did not launch"
-          nat_running "$2" || err "$2 did not launch"
+          nat_set "$2"
+          "$INITD/$NSVC" start >/dev/null 2>&1 || true
+          if ! cardinal_procd_registered "$NSVC"; then
+            _launch_fail "$2 did not launch" "$2"
+          fi
+          ;;
+        wg)
+          echo wg > $D/proto
+          PROTO=wg
+          AURORA_LAUNCH_ONLY=1 "$INITD/wireguard-client" start >/dev/null 2>&1 || true
+          wg_up || _launch_fail "wg did not launch" wg
           ;;
       esac
       echo OK

@@ -285,12 +285,11 @@ fn service_up(cfg: &Config, local: &str) -> bool {
 }
 
 fn launch_candidate(cfg: &Config, local: &str) -> bool {
-    let launched = Command::new(&cfg.vpn_sh)
+    Command::new(&cfg.vpn_sh)
         .args(["cardinal-launch", local])
         .status()
         .map(|s| s.success())
-        .unwrap_or(false);
-    launched && service_up(cfg, local)
+        .unwrap_or(false)
 }
 
 fn switch_proto(cfg: &Config, local: &str) -> bool {
@@ -305,12 +304,19 @@ fn switch_proto(cfg: &Config, local: &str) -> bool {
 struct FailureCycle {
     active: bool,
     waiting: bool,
-    launching: bool,
+    pending_report: bool,
+    exhausted: bool,
     epoch: u64,
     asked: String,
     started: String,
     last_working: String,
     failed: Vec<String>,
+}
+
+impl FailureCycle {
+    fn clear(&mut self) {
+        *self = Self::default();
+    }
 }
 
 fn candidate_order(cfg: &Config, last_working: &str, failed: &[String]) -> Vec<&'static str> {
@@ -332,63 +338,38 @@ fn candidate_order(cfg: &Config, last_working: &str, failed: &[String]) -> Vec<&
     out
 }
 
-fn read_state_reply(cfg: &Config, sess: &mut Session) -> io::Result<StateMsg> {
-    sess.stream.set_timeouts(Duration::from_secs(8));
-    loop {
-        match read_frame_buf(
-            &mut sess.stream,
-            &sess.keys.s2c,
-            &mut sess.frames,
-            &mut sess.rx,
-        )? {
-            Message::State(state) => {
-                remember_addr(
-                    cfg,
-                    local_proto(&state.active_protocol).unwrap_or(""),
-                    &state.in_tunnel_address,
-                );
-                return Ok(state);
-            }
-            _ => {}
-        }
+fn ensure_fallback(cfg: &Config, sess: &mut Session, idle: Duration) -> io::Result<()> {
+    if sess.via == "fallback" {
+        return Ok(());
     }
+    let mut next = open_fallback(cfg, Duration::from_secs(8))?;
+    next.stream.set_timeouts(idle);
+    *sess = next;
+    Ok(())
 }
 
 fn send_report_failure(
     cfg: &Config,
     sess: &mut Session,
-    epoch: u64,
-    failed: &str,
-    started: &str,
+    cycle: &mut FailureCycle,
     idle: Duration,
-) -> io::Result<StateMsg> {
+) -> io::Result<()> {
     let msg = Message::ReportFailure(ReportFailureMsg {
-        epoch,
+        epoch: cycle.epoch,
         client: cfg.client_name.clone(),
-        failed: failed.to_string(),
-        started: started.to_string(),
+        failed: cycle.asked.clone(),
+        started: cycle.started.clone(),
     });
+    if sess.via != "fallback" && ensure_fallback(cfg, sess, idle).is_err() {
+        cycle.pending_report = true;
+        return Ok(());
+    }
     if write_frame(&mut sess.stream, &sess.keys.c2s, &mut sess.frames, &msg).is_err() {
-        let mut next = open_fallback(cfg, Duration::from_secs(8))?;
-        next.stream.set_timeouts(idle);
-        write_frame(&mut next.stream, &next.keys.c2s, &mut next.frames, &msg)?;
-        *sess = next;
+        cycle.pending_report = true;
+        return Ok(());
     }
-    let state = read_state_reply(cfg, sess)?;
-    // Keep the in-tunnel session when it still works. A fallback opened only
-    // for the report is left in place when the tunnel is down.
-    if sess.via == "fallback" {
-        let local = st_get(&vpn_status(cfg), "proto").to_string();
-        if vpn_on(cfg) && !local.is_empty() && !released_now(cfg) {
-            if let Ok(mut tunnel) =
-                open_tunnel_session(cfg, &local, &state.in_tunnel_address, Duration::from_secs(3))
-            {
-                tunnel.stream.set_timeouts(idle);
-                *sess = tunnel;
-            }
-        }
-    }
-    Ok(state)
+    cycle.pending_report = false;
+    Ok(())
 }
 
 fn connect_started(
@@ -401,21 +382,23 @@ fn connect_started(
     let Some(local) = local_proto(&cycle.started) else {
         return false;
     };
-    cycle.launching = true;
     let connected = switch_proto(cfg, local) && health_ok_fresh(cfg);
-    cycle.launching = false;
     if !connected {
         if !cycle.failed.iter().any(|f| f == &cycle.started) {
             cycle.failed.push(cycle.started.clone());
         }
+        if service_up(cfg, local) {
+            let _ = release_vpn(cfg);
+            mark_released(cfg);
+        }
         return false;
     }
     set_blocked(cfg, false);
+    cycle.last_working = cycle.started.clone();
     let _ = confirm_once(cfg, sess, local, advertised, idle);
-    cycle.active = false;
-    cycle.waiting = false;
-    cycle.failed.clear();
-    cycle.started.clear();
+    let working = cycle.last_working.clone();
+    cycle.clear();
+    cycle.last_working = working;
     true
 }
 
@@ -424,8 +407,7 @@ fn try_next_candidate(
     sess: &mut Session,
     cycle: &mut FailureCycle,
     idle: Duration,
-) -> io::Result<Option<StateMsg>> {
-    cycle.launching = true;
+) -> io::Result<()> {
     let mut launched = None;
     for local in candidate_order(cfg, &cycle.last_working, &cycle.failed) {
         if launch_candidate(cfg, local) {
@@ -437,15 +419,15 @@ fn try_next_candidate(
             cycle.failed.push(remote);
         }
     }
-    cycle.launching = false;
     let Some(started) = launched else {
         cycle.active = false;
         cycle.waiting = false;
+        cycle.exhausted = true;
         set_blocked(cfg, true);
         write_status(
             cfg,
             false,
-            "no protocol passed health after 3 attempts",
+            "no remaining protocol could be started",
             &remote_proto(st_get(&vpn_status(cfg), "proto")),
             &cycle.asked,
             Some(cycle.epoch),
@@ -455,12 +437,11 @@ fn try_next_candidate(
             sess.via,
         );
         set_blocked(cfg, true);
-        return Ok(None);
+        return Ok(());
     };
-    cycle.started = started.clone();
+    cycle.started = started;
     cycle.waiting = true;
-    let state = send_report_failure(cfg, sess, cycle.epoch, &cycle.asked, &started, idle)?;
-    Ok(Some(state))
+    send_report_failure(cfg, sess, cycle, idle)
 }
 
 fn begin_failure_cycle(
@@ -469,23 +450,39 @@ fn begin_failure_cycle(
     cycle: &mut FailureCycle,
     epoch: u64,
     asked: &str,
-    last_working: &str,
     idle: Duration,
-) -> io::Result<Option<StateMsg>> {
-    if cycle.launching {
-        return Ok(None);
-    }
+) -> io::Result<()> {
     cycle.active = true;
     cycle.waiting = false;
+    cycle.exhausted = false;
     cycle.epoch = epoch;
     cycle.asked = asked.to_string();
-    if cycle.last_working.is_empty() {
-        cycle.last_working = last_working.to_string();
-    }
     if !asked.is_empty() && !cycle.failed.iter().any(|f| f == asked) {
         cycle.failed.push(asked.to_string());
     }
     try_next_candidate(cfg, sess, cycle, idle)
+}
+
+fn fail_started_connect(
+    cfg: &Config,
+    sess: &mut Session,
+    cycle: &mut FailureCycle,
+    epoch: u64,
+    idle: Duration,
+) -> io::Result<()> {
+    cycle.asked = cycle.started.clone();
+    cycle.epoch = epoch;
+    try_next_candidate(cfg, sess, cycle, idle)
+}
+
+fn leave_waiting_for(cycle: &FailureCycle, epoch: u64, protocol: &str) -> bool {
+    if !cycle.waiting {
+        return false;
+    }
+    if epoch < cycle.epoch {
+        return true;
+    }
+    epoch > cycle.epoch && protocol != cycle.started
 }
 
 fn release_vpn(cfg: &Config) -> bool {
@@ -1081,6 +1078,7 @@ fn handle_propose(
     released_epoch: &mut Option<u64>,
     acked_epoch: &mut Option<u64>,
     idle: Duration,
+    start_now: bool,
 ) -> io::Result<()> {
     remember_addr(cfg, local_proto(&p.current_protocol).unwrap_or(""), &p.in_tunnel_address);
     if user_vpn_off(cfg) {
@@ -1156,7 +1154,7 @@ fn handle_propose(
     // A redelivered proposal that was already released and acked is acknowledged
     // again, but the early start is not repeated. Confirmation waits for
     // CommitSwitch or a confirming State and that message's in_tunnel_address.
-    if already_acked {
+    if already_acked || !start_now {
         return Ok(());
     }
     // Start immediately. A failure here is not a committed attempt: CommitSwitch
@@ -1231,7 +1229,7 @@ fn handle_commit(
     sess: &mut Session,
     c: &CommitMsg,
     idle: Duration,
-) -> io::Result<(bool, bool)> {
+) -> io::Result<(bool, bool, bool)> {
     remember_addr(
         cfg,
         local_proto(&c.next_protocol).unwrap_or(""),
@@ -1240,15 +1238,15 @@ fn handle_commit(
     if let Some(local) = local_proto(&c.next_protocol) {
         if protocol_running(cfg, local) {
             let Some(state) = confirm_once(cfg, sess, local, &c.in_tunnel_address, idle) else {
-                return Ok((false, false));
+                return Ok((false, true, false));
             };
             let rolled_back =
                 !state.active_protocol.is_empty() && state.active_protocol != c.next_protocol;
-            return Ok((false, !rolled_back));
+            return Ok((false, true, !rolled_back));
         }
     }
-    let (tried, confirmed) = activate_committed(cfg, sess, c, c.wait_seconds);
-    Ok((tried, confirmed))
+    let (tried, started, confirmed) = activate_committed(cfg, sess, c, c.wait_seconds);
+    Ok((tried, started, confirmed))
 }
 
 // Switch to the protocol Cardinal committed. Used by CommitSwitch and by
@@ -1260,7 +1258,7 @@ fn activate_committed(
     sess: &mut Session,
     c: &CommitMsg,
     wait: u16,
-) -> (bool, bool) {
+) -> (bool, bool, bool) {
     if user_vpn_off(cfg) {
         write_status(
             cfg,
@@ -1274,10 +1272,10 @@ fn activate_committed(
             wait,
             sess.via,
         );
-        return (false, false);
+        return (false, false, false);
     }
     let Some(local) = local_proto(&c.next_protocol) else {
-        return (false, false);
+        return (false, false, false);
     };
     let mut ok = false;
     let mut switched = false;
@@ -1311,13 +1309,13 @@ fn activate_committed(
         let rolled_back = confirmed.as_ref().is_some_and(|state| {
             !state.active_protocol.is_empty() && state.active_protocol != c.next_protocol
         });
-        (true, confirmed.is_some() && !rolled_back)
+        (true, true, confirmed.is_some() && !rolled_back)
     } else {
         set_blocked(cfg, true);
         write_status(
             cfg,
             false,
-            "no protocol passed health after 3 attempts",
+            "no remaining protocol could be started",
             &remote_proto(st_get(&vpn_status(cfg), "proto")),
             &c.next_protocol,
             Some(c.epoch),
@@ -1328,7 +1326,7 @@ fn activate_committed(
         );
         // write_status preserves previous ip_blocked; force true after.
         set_blocked(cfg, true);
-        (true, false)
+        (true, false, false)
     }
 }
 
@@ -1410,12 +1408,16 @@ fn reconcile_committed(
     let wait = commit.wait_seconds;
     // Record the attempt only after activation was actually tried. A user-off
     // VPN or an unsupported protocol must not suppress a later recovery.
-    let (tried, confirmed) = activate_committed(cfg, sess, &commit, wait);
+    let (tried, started, confirmed) = activate_committed(cfg, sess, &commit, wait);
     if tried {
         *attempted = Some(key);
     }
     if confirmed {
         sess.stream.set_timeouts(idle);
+        return false;
+    }
+    // A start that succeeded but did not confirm is not an activation failure.
+    if started {
         return false;
     }
     tried
@@ -1434,14 +1436,18 @@ fn handle_poll(
     } else {
         remote_proto(&local)
     };
-    let running = if local.is_empty() {
-        0
-    } else if service_up(cfg, &local) {
-        1
+    let (running, connected) = if cycle.waiting {
+        (0, 0)
     } else {
-        0
+        let up = !local.is_empty() && service_up(cfg, &local);
+        let running = if up { 1 } else { 0 };
+        let connected = if up && protocol == poll.protocol && health_ok(cfg) {
+            1
+        } else {
+            0
+        };
+        (running, connected)
     };
-    let connected = if running == 1 && health_ok(cfg) { 1 } else { 0 };
     write_frame(
         &mut sess.stream,
         &sess.keys.c2s,
@@ -1454,18 +1460,12 @@ fn handle_poll(
             connected,
         }),
     )?;
-    let _ = read_state_reply(cfg, sess)?;
-    if cycle.failed.iter().any(|f| f == &poll.protocol) && !cycle.launching && !cycle.waiting {
-        let last_working = cycle.last_working.clone();
-        let _ = begin_failure_cycle(
-            cfg,
-            sess,
-            cycle,
-            poll.epoch,
-            &poll.protocol,
-            &last_working,
-            idle,
-        )?;
+    if cycle.failed.iter().any(|f| f == &poll.protocol)
+        && !cycle.waiting
+        && !cycle.exhausted
+        && !cycle.active
+    {
+        begin_failure_cycle(cfg, sess, cycle, poll.epoch, &poll.protocol, idle)?;
     }
     Ok(())
 }
@@ -1579,11 +1579,21 @@ fn session_loop(
     loop {
         sess.stream.set_read_timeout(poll);
         sess.stream.set_write_timeout(idle);
+        if !once && cycle.waiting {
+            if sess.via != "fallback" {
+                let _ = ensure_fallback(cfg, &mut sess, idle);
+            }
+            if cycle.pending_report && sess.via == "fallback" {
+                let _ = send_report_failure(cfg, &mut sess, cycle, idle);
+            }
+        }
         if !once && user_vpn_off(cfg) {
+            cycle.clear();
             return Ok(last);
         }
         if !once && cfg.panel_dir.join("cardinal-retry").exists() {
             *attempted = None;
+            cycle.clear();
             let _ = fs::remove_file(cfg.panel_dir.join("cardinal-retry"));
             write_frame(
                 &mut sess.stream,
@@ -1614,43 +1624,56 @@ fn session_loop(
                     if acked_epoch.map(|e| s.epoch < e).unwrap_or(false) {
                         *acked_epoch = None;
                     }
+                    if leave_waiting_for(cycle, s.epoch, &s.active_protocol)
+                        && matches!(s.phase.as_str(), "confirming" | "switched" | "idle")
+                    {
+                        cycle.waiting = false;
+                        cycle.active = false;
+                    }
+                    if !cycle.waiting && health_ok(cfg) {
+                        let proto = st_get(&vpn_status(cfg), "proto").to_string();
+                        if !proto.is_empty() {
+                            cycle.last_working = remote_proto(&proto);
+                        }
+                    }
                     if cycle.waiting {
-                        if !cycle.started.is_empty() && s.active_protocol == cycle.started {
-                            let started = cycle.started.clone();
+                        if !cycle.started.is_empty()
+                            && s.active_protocol == cycle.started
+                            && matches!(s.phase.as_str(), "confirming" | "switched" | "idle")
+                        {
                             if connect_started(cfg, &mut sess, cycle, &s.in_tunnel_address, idle) {
                                 sess.stream.set_timeouts(poll);
                             } else {
-                                let _ = try_next_candidate(cfg, &mut sess, cycle, idle)?;
+                                fail_started_connect(cfg, &mut sess, cycle, s.epoch, idle)?;
                             }
-                            let _ = started;
                         }
-                    } else if cycle.active {
-                        // Failure handling owns the switch until a candidate connects.
                     } else {
-                    let failed = reconcile_committed(cfg, &mut sess, &s, attempted, idle);
-                    if failed {
-                        let asked = s.active_protocol.clone();
-                        let last_working = remote_proto(&st_get(&vpn_status(cfg), "proto"));
-                        let _ = begin_failure_cycle(
+                        let failed = reconcile_committed(cfg, &mut sess, &s, attempted, idle);
+                        if failed {
+                            begin_failure_cycle(
+                                cfg,
+                                &mut sess,
+                                cycle,
+                                s.epoch,
+                                &s.active_protocol,
+                                idle,
+                            )?;
+                        } else if health_ok(cfg) {
+                            let proto = st_get(&vpn_status(cfg), "proto").to_string();
+                            if !proto.is_empty() {
+                                cycle.last_working = remote_proto(&proto);
+                            }
+                        }
+                        retry_confirming(cfg, &mut sess, &s);
+                        maybe_upgrade_tunnel(
                             cfg,
                             &mut sess,
-                            cycle,
-                            s.epoch,
-                            &asked,
-                            &last_working,
+                            &s,
+                            &mut tunnel_next,
+                            &mut tunnel_backoff,
                             idle,
-                        )?;
+                        );
                     }
-                    }
-                    retry_confirming(cfg, &mut sess, &s);
-                    maybe_upgrade_tunnel(
-                        cfg,
-                        &mut sess,
-                        &s,
-                        &mut tunnel_next,
-                        &mut tunnel_backoff,
-                        idle,
-                    );
                     let proto = st_get(&vpn_status(cfg), "proto").to_string();
                     if !released_now(cfg)
                         && !s.active_protocol.is_empty()
@@ -1671,7 +1694,7 @@ fn session_loop(
                         write_status(
                             cfg,
                             false,
-                            "no protocol passed health after 3 attempts",
+                            "no remaining protocol could be started",
                             &local,
                             &s.active_protocol,
                             Some(s.epoch),
@@ -1692,27 +1715,26 @@ fn session_loop(
                 probe_outstanding = false;
                 // One-shot peek/poll only reads state. The daemon carries a switch through.
                 if !once {
+                    if leave_waiting_for(cycle, p.epoch, &p.next_protocol) {
+                        cycle.waiting = false;
+                        cycle.active = false;
+                    }
                     if cycle.waiting && p.next_protocol == cycle.started {
-                        handle_propose(cfg, &mut sess, &p, released_epoch, acked_epoch, idle)?;
-                        if connect_started(cfg, &mut sess, cycle, "", idle) {
-                            sess.stream.set_timeouts(poll);
-                        } else {
-                            let _ = try_next_candidate(cfg, &mut sess, cycle, idle)?;
-                        }
+                        // Release and acknowledge only. The normal connect waits
+                        // for CommitSwitch or a settled State.
+                        handle_propose(cfg, &mut sess, &p, released_epoch, acked_epoch, idle, false)?;
                     } else if !cycle.waiting {
                         let ready = local_proto(&p.next_protocol)
                             .map(|local| target_ready(cfg, local))
                             .unwrap_or(false);
-                        handle_propose(cfg, &mut sess, &p, released_epoch, acked_epoch, idle)?;
+                        handle_propose(cfg, &mut sess, &p, released_epoch, acked_epoch, idle, true)?;
                         if !ready && !user_vpn_off(cfg) {
-                            let last_working = p.current_protocol.clone();
-                            let _ = begin_failure_cycle(
+                            begin_failure_cycle(
                                 cfg,
                                 &mut sess,
                                 cycle,
                                 p.epoch,
                                 &p.next_protocol,
-                                &last_working,
                                 idle,
                             )?;
                         }
@@ -1724,15 +1746,19 @@ fn session_loop(
             }
             Ok(Message::Commit(c)) => {
                 if !once {
+                    if leave_waiting_for(cycle, c.epoch, &c.next_protocol) {
+                        cycle.waiting = false;
+                        cycle.active = false;
+                    }
                     if cycle.waiting && c.next_protocol == cycle.started {
                         if connect_started(cfg, &mut sess, cycle, &c.in_tunnel_address, idle) {
                             sess.stream.set_timeouts(poll);
                             continue;
                         }
-                        let _ = try_next_candidate(cfg, &mut sess, cycle, idle)?;
+                        fail_started_connect(cfg, &mut sess, cycle, c.epoch, idle)?;
                         continue;
                     }
-                    let (tried, live) = handle_commit(cfg, &mut sess, &c, idle)?;
+                    let (tried, started, live) = handle_commit(cfg, &mut sess, &c, idle)?;
                     if tried {
                         *attempted = Some(Attempt {
                             epoch: c.epoch,
@@ -1741,15 +1767,13 @@ fn session_loop(
                         });
                     }
                     if !live {
-                        if tried {
-                            let last_working = c.current_protocol.clone();
-                            let _ = begin_failure_cycle(
+                        if tried && !started {
+                            begin_failure_cycle(
                                 cfg,
                                 &mut sess,
                                 cycle,
                                 c.epoch,
                                 &c.next_protocol,
-                                &last_working,
                                 idle,
                             )?;
                             continue;
@@ -1757,9 +1781,13 @@ fn session_loop(
                         // Confirmation did not land. Follow State on fallback.
                         return Ok(last);
                     }
+                    if health_ok(cfg) {
+                        cycle.last_working = c.next_protocol.clone();
+                    }
                     cycle.failed.clear();
                     cycle.active = false;
                     cycle.waiting = false;
+                    cycle.exhausted = false;
                     sess.stream.set_timeouts(poll);
                     continue;
                 }
@@ -1799,9 +1827,12 @@ fn session_loop(
                 }
                 if !once {
                     if user_vpn_off(cfg) {
+                        cycle.clear();
                         return Ok(last);
                     }
-                    retry_confirming(cfg, &mut sess, &last);
+                    if !cycle.waiting {
+                        retry_confirming(cfg, &mut sess, &last);
+                    }
                     if sess.via != "fallback" {
                         sess.stream.set_timeouts(poll);
                     }
@@ -1913,7 +1944,11 @@ pub fn daemon() -> i32 {
         let cfg = Config::load();
         if cfg.panel_dir.join("cardinal-retry").exists() {
             attempted = None;
+            cycle.clear();
             let _ = fs::remove_file(cfg.panel_dir.join("cardinal-retry"));
+        }
+        if user_vpn_off(&cfg) {
+            cycle.clear();
         }
         if !cfg.enabled || !cfg.have_creds() || user_vpn_off(&cfg) {
             thread::sleep(Duration::from_secs(1));

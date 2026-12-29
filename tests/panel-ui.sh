@@ -1104,6 +1104,11 @@ if [ "$(xi naive)" = down ] && [ "$(xi hy2)" = down ] && [ "$(xi wg)" = down ] &
 else
 	bad "xray-client tproxy guard ($(xi naive)/$(xi vless))"
 fi
+if [ "$(AURORA_LAUNCH_ONLY=1 xi vless)" = down ]; then
+	ok "xray-client launch-only start does not enable transparent mode"
+else
+	bad "xray-client launch-only still steered ($(AURORA_LAUNCH_ONLY=1 xi vless))"
+fi
 # Static checks: nothing native goes through Xray any more.
 if ! grep -q 'freedom' "$SH" && ! grep -q 'hyup' "$SH" && ! grep -qi 'naiveproxy' "$CGI" "$SH"; then ok "no Xray freedom outbound, no Xray-side helper for the native protocols"; else bad "xray leftovers in vpn.sh"; fi
 
