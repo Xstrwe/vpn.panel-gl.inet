@@ -1464,7 +1464,6 @@ fn handle_poll(
     sess: &mut Session,
     poll: &PollClientMsg,
     cycle: &mut FailureCycle,
-    _idle: Duration,
 ) -> io::Result<()> {
     let local = st_get(&vpn_status(cfg), "proto").to_string();
     let protocol = if local.is_empty() {
@@ -1646,7 +1645,15 @@ fn session_loop(
                 got_state = true;
                 last_probe = Instant::now();
                 note_report_reply(cycle);
-                apply_state(cfg, &s, sess.via, "");
+                if cycle.waiting {
+                    remember_addr(
+                        cfg,
+                        local_proto(&s.active_protocol).unwrap_or(""),
+                        &s.in_tunnel_address,
+                    );
+                } else {
+                    apply_state(cfg, &s, sess.via, "");
+                }
                 if !once {
                     if released_epoch.map(|e| s.epoch < e).unwrap_or(false) {
                         *released_epoch = None;
@@ -1680,12 +1687,12 @@ fn session_loop(
                         if !cycle.started.is_empty()
                             && s.active_protocol == cycle.started
                             && settled
-                            && (s.epoch == cycle.epoch || accepted_prev)
+                            && (s.epoch >= cycle.epoch || accepted_prev)
                         {
                             if connect_started(cfg, &mut sess, cycle, &s.in_tunnel_address, idle) {
                                 sess.stream.set_timeouts(poll);
                             } else {
-                                fail_started_connect(cfg, &mut sess, cycle, cycle.epoch, idle)?;
+                                fail_started_connect(cfg, &mut sess, cycle, s.epoch, idle)?;
                             }
                         }
                     } else {
@@ -1763,6 +1770,12 @@ fn session_loop(
                     if cycle.exhausted && p.epoch != cycle.epoch {
                         cycle.clear_keep_working();
                     }
+                    if cycle.exhausted && p.epoch == cycle.epoch {
+                        if once && !stay_for_switch {
+                            return Ok(last);
+                        }
+                        continue;
+                    }
                     if leave_waiting_for(cycle, p.epoch, &p.next_protocol) {
                         cycle.clear_keep_working();
                     }
@@ -1796,6 +1809,9 @@ fn session_loop(
                 if !once {
                     if cycle.exhausted && c.epoch != cycle.epoch {
                         cycle.clear_keep_working();
+                    }
+                    if cycle.exhausted && c.epoch == cycle.epoch {
+                        continue;
                     }
                     if cycle.waiting && c.epoch == cycle.epoch && c.next_protocol != cycle.started {
                         continue;
@@ -1847,7 +1863,7 @@ fn session_loop(
                 probe_outstanding = false;
                 note_report_reply(cycle);
                 if !once {
-                    handle_poll(cfg, &mut sess, &p, cycle, idle)?;
+                    handle_poll(cfg, &mut sess, &p, cycle)?;
                 }
             }
             Ok(_) => {
@@ -1872,7 +1888,6 @@ fn session_loop(
                     return Ok(last);
                 }
                 if e.kind() == io::ErrorKind::UnexpectedEof {
-                    keep_report_if_unanswered(cycle);
                     if got_state && !once {
                         return Ok(last);
                     }
@@ -1897,7 +1912,6 @@ fn session_loop(
                 // to push. Probe with GetState. A second timeout means the peer
                 // is gone or silent, so the daemon must reconnect.
                 if probe_outstanding {
-                    keep_report_if_unanswered(cycle);
                     if got_state && !once {
                         return Ok(last);
                     }
@@ -1917,7 +1931,6 @@ fn session_loop(
             Err(e) => {
                 // A session that already received State is a successful session.
                 // Ending it must not keep the daemon backoff climbing.
-                keep_report_if_unanswered(cycle);
                 if got_state && !once {
                     return Ok(last);
                 }
@@ -2021,8 +2034,12 @@ pub fn daemon() -> i32 {
                 &mut cycle,
             )
         }) {
-            Ok(_) => backoff = 1,
+            Ok(_) => {
+                keep_report_if_unanswered(&mut cycle);
+                backoff = 1;
+            }
             Err(_) => {
+                keep_report_if_unanswered(&mut cycle);
                 thread::sleep(Duration::from_secs(backoff));
                 backoff = (backoff * 2).min(30);
                 continue;

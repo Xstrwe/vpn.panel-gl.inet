@@ -43,6 +43,13 @@ fn mock_state(plan: &Arc<Mutex<MockPlan>>) -> StateMsg {
 
 fn report_reply(plan: &Arc<Mutex<MockPlan>>, report: &crate::proto::ReportFailureMsg) -> (StateMsg, Option<CommitMsg>) {
     let mut state = mock_state(plan);
+    if std::env::var("CARDINAL_MOCK_SETTLE_NEWER").ok().as_deref() == Some("1") {
+        state.epoch = report.epoch.saturating_add(1);
+        state.active_protocol = report.started.clone();
+        state.phase = "switched".into();
+        state.next_protocol.clear();
+        return (state, None);
+    }
     if std::env::var("CARDINAL_MOCK_SETTLE_PREV").ok().as_deref() == Some("1") {
         state.epoch = report.epoch.saturating_sub(1);
         state.active_protocol = report.started.clone();

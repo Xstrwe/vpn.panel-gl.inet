@@ -1450,19 +1450,84 @@ CARDINAL_IDLE_SECS=1 "$BIN" daemon >"$TMP/daemon-exh.log" 2>&1 &
 DAEMON_PID=$!
 sleep 3
 first=$(grep -c '^launch ' "$TMP/vpn.log" || true)
+first_proto=$(grep -c '^switched ' "$TMP/vpn.log" || true)
 sleep 2
 again=$(grep -c '^launch ' "$TMP/vpn.log" || true)
+again_proto=$(grep -c '^switched ' "$TMP/vpn.log" || true)
 echo 72 > "$TMP/epoch.file"
 sleep 3
 later=$(grep -c '^launch ' "$TMP/vpn.log" || true)
 kill "$DAEMON_PID" 2>/dev/null || true
 wait "$DAEMON_PID" 2>/dev/null || true
-if [ "$first" -gt 0 ] && [ "$again" -eq "$first" ] && [ "$later" -gt "$again" ]; then
+if [ "$first" -gt 0 ] && [ "$again" -eq "$first" ] && [ "$again_proto" -eq "$first_proto" ] && [ "$later" -gt "$again" ]; then
 	ok "an exhausted cycle ignores the same epoch and starts again after the epoch changes"
 else
-	bad "exhausted cycle: first=$first again=$again later=$later log=$(tr '\n' ';' < "$TMP/vpn.log")"
+	bad "exhausted cycle: first=$first again=$again proto=$first_proto/$again_proto later=$later log=$(tr '\n' ';' < "$TMP/vpn.log")"
 fi
 kill "$MOCK_PID" 2>/dev/null || true
+MOCK_PID=
+sleep 0.2
+
+# --- a newer settled epoch for started connects without CommitSwitch ---
+: > "$TMP/vpn.log"
+echo naive > "$D/proto"
+rm -f "$D/cardinal.released" "$TMP/mock-newer.log"
+cat > "$TMP/vpn.sh" <<EOF
+#!/bin/sh
+D="$D"
+log="$TMP/vpn.log"
+echo "\$*" >> "\$log"
+proto=\$(cat "\$D/proto" 2>/dev/null || echo naive)
+case "\$1" in
+  status)
+    echo inst_xray=1
+    echo inst_naive=1
+    echo running=1
+    echo naive=1
+    echo active_up=1
+    echo proto=\$proto
+    ;;
+  health) [ "\$proto" = naive ] && echo ok || echo fail ;;
+  release) echo release >> "\$log" ;;
+  cardinal-proto)
+    if [ "\$2" = hy2 ]; then echo switched hy2 >> "\$log"; exit 1; fi
+    echo "\$2" > "\$D/proto"
+    echo switched "\$2" >> "\$log"
+    ;;
+  cardinal-launch)
+    echo "\$2" > "\$D/proto"
+    echo launch "\$2" >> "\$log"
+    ;;
+esac
+EOF
+chmod 755 "$TMP/vpn.sh"
+CARDINAL_MOCK_TLS=1 CARDINAL_MOCK_CERT="$TMP/cert.pem" CARDINAL_MOCK_KEY="$TMP/key.pem" \
+CARDINAL_MOCK_LOG=$TMP/mock-newer.log CARDINAL_MOCK_SETTLE_NEWER=1 \
+CARDINAL_MOCK_BIND=127.0.0.1:$FALL CARDINAL_MOCK_TOKEN=$TOKEN \
+CARDINAL_MOCK_ACTIVE=hysteria2 CARDINAL_MOCK_EPOCH=81 \
+	"$BIN" mock-server >"$TMP/tls-newer.err" 2>&1 &
+TLS_PID=$!
+CARDINAL_MOCK_BIND=127.0.0.1:$PORT CARDINAL_MOCK_TOKEN=$TOKEN CARDINAL_MOCK_ACTIVE=hysteria2 \
+CARDINAL_MOCK_EPOCH=81 CARDINAL_MOCK_SOCKS=127.0.0.1:$SOCKS \
+	"$BIN" mock-server >"$TMP/mock-newer.err" 2>&1 &
+MOCK_PID=$!
+sleep 0.3
+CARDINAL_IDLE_SECS=1 "$BIN" daemon >"$TMP/daemon-newer.log" 2>&1 &
+DAEMON_PID=$!
+i=0
+while [ $i -lt 30 ]; do
+	grep -q '^switched naive' "$TMP/vpn.log" && break
+	i=$((i+1)); sleep 0.2
+done
+kill "$DAEMON_PID" 2>/dev/null || true
+wait "$DAEMON_PID" 2>/dev/null || true
+if grep -q '^switched naive' "$TMP/vpn.log"; then
+	ok "a newer settled epoch for the launched protocol connects it without CommitSwitch"
+else
+	bad "newer settle: log=$(tr '\n' ';' < "$TMP/vpn.log") mock=$(tr '\n' ';' < "$TMP/mock-newer.log" 2>/dev/null)"
+fi
+kill "$TLS_PID" "$MOCK_PID" 2>/dev/null || true
+TLS_PID=
 MOCK_PID=
 
 if [ "$fail" -eq 0 ]; then echo "All Cardinal v2 tests passed."; else echo "$fail Cardinal v2 test(s) failed." >&2; exit 1; fi
