@@ -55,6 +55,12 @@ exit 0
 IPS
 chmod 755 "$TMP/bin/nft" "$TMP/bin/ip"
 export AURORA_NFT="$TMP/bin/nft" AURORA_IP="$TMP/bin/ip" AURORA_GEOIP_DAT="$TMP/geoip.dat" AURORA_GEO_CACHE="$TMP/geo" AURORA_DNSPROXY_UP=1
+mkdir -p "$TMP/bridge"
+printf '1\n' > "$TMP/bridge/iptables"
+export AURORA_BRIDGE_NF="$ROOT/files/usr/libexec/vpn-panel/bridge-nf.sh"
+export AURORA_BRIDGE_NF_IPTABLES="$TMP/bridge/iptables" AURORA_BRIDGE_NF_STATE="$TMP/bridge/state"
+export AURORA_BRIDGE_NF_IP6TABLES="$TMP/bridge/missing-ip6" AURORA_BRIDGE_NF_BR_IPTABLES="$TMP/bridge/missing-br"
+export AURORA_BRIDGE_NF_BR_IP6TABLES="$TMP/bridge/missing-br6"
 export AURORA_HY_SPLIT="$TMP/hy.split" AURORA_HY_SERVER_IP="$TMP/hy.ip" AURORA_NV_SPLIT="$TMP/nv.split" AURORA_NV_SERVER_IP="$TMP/nv.ip" AURORA_WG_SPLIT="$TMP/wg.split" AURORA_WG_SERVER_IP="$TMP/wg.ip"
 echo 192.0.2.7 > "$TMP/hy.ip"; echo 192.0.2.8 > "$TMP/nv.ip"; echo 192.0.2.9 > "$TMP/wg.ip"
 for p in hy nv wg; do sh "$SPLIT" $p render > "$TMP/$p.render" 2>"$TMP/$p.err" || bad "render $p failed ($(cat "$TMP/$p.err"))"; done
@@ -97,7 +103,7 @@ if ! grep -q 'redirect to :5374' "$TMP/nv2.render"; then ok "Naive: DNS is only 
 rm -f "$TMP/calls.log"
 sh "$SPLIT" hy up && sh "$SPLIT" hy down
 if grep -q 'delete table inet aurora_hy' "$TMP/calls.log" && grep -q 'rule add fwmark 0x11 lookup 111' "$TMP/calls.log" \
-   && ! grep -q 'aurora_nv\|aurora_wg\|xray\|871\|table 100' "$TMP/calls.log" && [ -s "$TMP/loaded.nft" ]; then
+   && ! grep -q 'aurora_nv\|aurora_wg\|delete table inet xray\|871\|table 100' "$TMP/calls.log" && [ -s "$TMP/loaded.nft" ]; then
 	ok "Hysteria up/down changes only its own table and routing rule"
 else
 	bad "hy up/down ($(tr '\n' ';' < "$TMP/calls.log"))"

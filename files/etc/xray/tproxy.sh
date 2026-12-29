@@ -2,8 +2,10 @@
 # TCP -> REDIRECT to :12346 ; UDP -> TPROXY to :12345
 SIP=$(cat /etc/xray/server_ip 2>/dev/null | grep -E '^[0-9.]+$' | head -1)
 EXTRA=""; [ -n "$SIP" ] && EXTRA=", $SIP"
+BRIDGE_NF=${AURORA_BRIDGE_NF:-/usr/libexec/vpn-panel/bridge-nf.sh}
 case "$1" in
 up)
+  [ -x "$BRIDGE_NF" ] && "$BRIDGE_NF" up
   ip rule show | grep -q "fwmark 0x1 lookup 100" || ip rule add fwmark 1 table 100
   ip route replace local 0.0.0.0/0 dev lo table 100
   nft delete table inet xray 2>/dev/null
@@ -40,5 +42,6 @@ down)
   nft delete table inet xray 2>/dev/null
   ip rule del fwmark 1 table 100 2>/dev/null
   ip route flush table 100 2>/dev/null
+  [ -x "$BRIDGE_NF" ] && "$BRIDGE_NF" down
   ;;
 esac

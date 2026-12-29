@@ -1407,6 +1407,11 @@ do_probe(){
 #   ok      traffic passes
 # A good or bad answer is cached for 20 s per (protocol, config mtime) so page loads stay fast.
 do_health(){
+  case "$PROTO" in
+    vless|socks|http|hy2)
+      [ -x "${AURORA_BRIDGE_NF:-/usr/libexec/vpn-panel/bridge-nf.sh}" ] && "${AURORA_BRIDGE_NF:-/usr/libexec/vpn-panel/bridge-nf.sh}" keep
+      ;;
+  esac
   steer_present || { echo off; return 0; }
   nat_running "$PROTO" || { echo down; return 0; }
   _hk="$PROTO|$(stat -c %Y "$D/proto" 2>/dev/null)"

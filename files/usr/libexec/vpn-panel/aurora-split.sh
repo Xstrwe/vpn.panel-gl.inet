@@ -205,6 +205,7 @@ up() {
 	render > /tmp/aurora-split-$P.nft || return 1
 	$NFT delete table inet "$TABLE" 2>/dev/null
 	$NFT -f /tmp/aurora-split-$P.nft || { echo "nft rejected the $NAME split rules (see /tmp/aurora-split-$P.nft)" >&2; return 1; }
+	[ "$P" = hy ] && [ -x "${AURORA_BRIDGE_NF:-/usr/libexec/vpn-panel/bridge-nf.sh}" ] && "${AURORA_BRIDGE_NF:-/usr/libexec/vpn-panel/bridge-nf.sh}" up
 	case "$P" in
 		hy)
 			$IPC rule show | grep -q 'fwmark 0x11 lookup 111' || $IPC rule add fwmark 0x11 lookup 111 pref 111
@@ -225,6 +226,7 @@ up() {
 
 down() {
 	$NFT delete table inet "$TABLE" 2>/dev/null
+	[ "$P" = hy ] && [ -x "${AURORA_BRIDGE_NF:-/usr/libexec/vpn-panel/bridge-nf.sh}" ] && "${AURORA_BRIDGE_NF:-/usr/libexec/vpn-panel/bridge-nf.sh}" down
 	case "$P" in
 		hy) $IPC rule del fwmark 0x11 lookup 111 2>/dev/null; $IPC route flush table 111 2>/dev/null;;
 		wg) $IPC rule del fwmark 0x5a000000/0xff000000 lookup 871 2>/dev/null; fw4_forward del;;

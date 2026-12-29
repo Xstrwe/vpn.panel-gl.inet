@@ -46,6 +46,7 @@ chmod 755 "$DATA/www-vpn-panel/cgi-bin/vpn" \
           "$DATA/usr/libexec/vpn-panel/install-client.sh" \
           "$DATA/usr/libexec/vpn-panel/oc-run.sh" \
           "$DATA/usr/libexec/vpn-panel/oc-dns.sh" \
+          "$DATA/usr/libexec/vpn-panel/bridge-nf.sh" \
           "$DATA/usr/libexec/vpn-panel/vpnc-script" \
           "$DATA/usr/libexec/vpn-panel/autoupdate-run.sh" \
           "$DATA/usr/libexec/vpn-panel/vps-sync.sh" \
@@ -81,6 +82,7 @@ for s in \
   "$DATA/usr/libexec/vpn-panel/install-naive.sh" \
   "$DATA/usr/libexec/vpn-panel/oc-run.sh" \
   "$DATA/usr/libexec/vpn-panel/oc-dns.sh" \
+  "$DATA/usr/libexec/vpn-panel/bridge-nf.sh" \
   "$DATA/etc/vpnc/post-connect.d/aurora-openconnect-dns" \
   "$DATA/etc/vpnc/reconnect.d/aurora-openconnect-dns" \
   "$DATA/etc/vpnc/disconnect.d/aurora-openconnect-dns" \
@@ -200,6 +202,7 @@ if [ -e "$VERIFY/data/usr/libexec/vpn-panel/oc-script.sh" ]; then
   exit 1
 fi
 test -x "$VERIFY/data/usr/libexec/vpn-panel/aurora-split.sh"
+test -x "$VERIFY/data/usr/libexec/vpn-panel/bridge-nf.sh"
 test -x "$VERIFY/data/usr/libexec/vpn-panel/aurora-geoip.sh"
 test -x "$VERIFY/data/usr/libexec/vpn-panel/client-update.sh"
 test -x "$VERIFY/data/usr/libexec/vpn-panel/install-naive.sh"
