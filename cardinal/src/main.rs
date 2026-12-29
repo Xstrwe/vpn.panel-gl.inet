@@ -34,21 +34,36 @@ fn main() {
                 .unwrap_or(1);
             let active = env::var("CARDINAL_MOCK_ACTIVE").unwrap_or_else(|_| "naive".into());
             let next = env::var("CARDINAL_MOCK_NEXT").unwrap_or_default();
+            let phase = env::var("CARDINAL_MOCK_PHASE").unwrap_or_else(|_| {
+                if next.is_empty() {
+                    "idle".into()
+                } else {
+                    "proposing".into()
+                }
+            });
+            let deadline_ms = env::var("CARDINAL_MOCK_DEADLINE_MS")
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or_else(|| {
+                    if next.is_empty()
+                        && phase != "proposing"
+                        && phase != "committing"
+                        && phase != "confirming"
+                    {
+                        0
+                    } else {
+                        crate::proto::now_ms().saturating_add(90_000)
+                    }
+                });
             let plan = mock::MockPlan {
                 token,
                 state: StateMsg {
                     epoch,
-                    phase: env::var("CARDINAL_MOCK_PHASE").unwrap_or_else(|_| {
-                        if next.is_empty() {
-                            "idle".into()
-                        } else {
-                            "proposing".into()
-                        }
-                    }),
+                    phase: phase.clone(),
                     active_protocol: active.clone(),
                     next_protocol: next.clone(),
                     wait_seconds: wait,
-                    deadline_ms: 0,
+                    deadline_ms,
                     activate_at_ms: env::var("CARDINAL_MOCK_ACTIVATE_AT_MS")
                         .ok()
                         .and_then(|v| v.parse().ok())
@@ -63,7 +78,7 @@ fn main() {
                         current_protocol: active.clone(),
                         next_protocol: next.clone(),
                         wait_seconds: wait,
-                        deadline_ms: 0,
+                        deadline_ms,
                         in_tunnel_address: env::var("CARDINAL_MOCK_INTUNNEL").unwrap_or_default(),
                     })
                 },

@@ -291,12 +291,12 @@ else
 	bad "coord timeout: rc=$rc late=$( [ -f "$TMP/late-start" ] && echo yes || echo no) log=$(tr '\n' ';' < "$TMP/svc.log") err=$(cat "$TMP/err")"
 fi
 
-if grep -A16 '^cardinal-activate)' "$SH" | grep -q 'XSTART_WAIT=' \
-   && grep -A16 '^cardinal-activate)' "$SH" | grep -q 'XRESTART_MAX=' \
-   && grep -A16 '^cardinal-activate)' "$SH" | grep -q 'XRETRY_PAUSE=1' \
-   && grep -A16 '^cardinal-activate)' "$SH" | grep -q 'STABLE_SECS=0' \
+if grep -A16 '^cardinal-activate)' "$SH" | grep -q 'CARDINAL_PROTO_BUDGET:-90' \
+   && grep -A16 '^cardinal-activate)' "$SH" | grep -q 'XRESTART_MAX' \
+   && ! grep -A16 '^cardinal-activate)' "$SH" | grep -q 'XSTART_WAIT=' \
+   && ! grep -A16 '^cardinal-activate)' "$SH" | grep -q 'STABLE_SECS=0' \
    && grep -q 'setsid sh "$0" cardinal-activate' "$SH"; then
-	ok "cardinal-activate applies the coordinated start limits in the child process"
+	ok "cardinal-activate keeps the normal start limits and caps restarts at the remaining budget"
 else
 	bad "cardinal-activate limits missing"
 fi

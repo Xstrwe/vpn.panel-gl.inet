@@ -1629,13 +1629,10 @@ cardinal-activate) case "$2" in
     vless|socks|http|hy2|naive|wg|oc)
       CARDINAL_COORD=1
       export CARDINAL_COORD
-      VLESS_AU_PROBE_TRIES=${CARDINAL_PROBE_TRIES:-2}
-      VLESS_AU_PROBE_PAUSE=${CARDINAL_PROBE_PAUSE:-1}
-      XSTART_WAIT=${CARDINAL_XSTART_WAIT:-3}
-      XRESTART_MAX=${CARDINAL_XRESTART_MAX:-12}
-      XRETRY_PAUSE=1
-      STABLE_SECS=0
-      export VLESS_AU_PROBE_TRIES VLESS_AU_PROBE_PAUSE
+      _budget=${CARDINAL_PROTO_BUDGET:-90}
+      if [ "$XRESTART_MAX" -gt "$_budget" ]; then
+        XRESTART_MAX=$_budget
+      fi
       proto_switch "$2"
       ;;
     *) err "cardinal-activate vless|hy2|naive|wg|oc|socks|http";;
@@ -1644,10 +1641,9 @@ cardinal-proto) case "$2" in
     vless|socks|http|hy2|naive|wg|oc)
       CARDINAL_COORD=1
       export CARDINAL_COORD
-      VLESS_AU_PROBE_TRIES=${CARDINAL_PROBE_TRIES:-2}
-      VLESS_AU_PROBE_PAUSE=${CARDINAL_PROBE_PAUSE:-1}
-      export VLESS_AU_PROBE_TRIES VLESS_AU_PROBE_PAUSE
-      _budget=${CARDINAL_PROTO_BUDGET:-30}
+      CARDINAL_PROTO_BUDGET=${CARDINAL_PROTO_BUDGET:-90}
+      export CARDINAL_PROTO_BUDGET
+      _budget=$CARDINAL_PROTO_BUDGET
       _t0=$(date +%s)
       cardinal_ensure_route >/dev/null 2>&1 || true
       setsid sh "$0" cardinal-activate "$2" &

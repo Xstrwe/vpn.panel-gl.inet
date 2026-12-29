@@ -911,9 +911,8 @@ if grep -q 'cardinal_wait_released' "$ROOT/files/etc/panel/vpn.sh" \
    && grep -q 'xray-client" disable' "$ROOT/files/etc/panel/vpn.sh" \
    && grep -q 'CARDINAL_COORD' "$ROOT/files/etc/panel/vpn.sh" \
    && grep -q 'cardinal-proto timed out' "$ROOT/files/etc/panel/vpn.sh" \
-   && grep -q 'CARDINAL_PROTO_BUDGET:-30' "$ROOT/files/etc/panel/vpn.sh" \
-   && grep -q 'unwrap_or(30)' "$ROOT/cardinal/src/client.rs" \
-   && grep -q 'unwrap_or(60)' "$ROOT/cardinal/src/client.rs"; then
+   && grep -q 'CARDINAL_PROTO_BUDGET:-90' "$ROOT/files/etc/panel/vpn.sh" \
+   && grep -q 'Duration::from_secs(90)' "$ROOT/cardinal/src/client.rs"; then
 	ok "release waits for services and coordinated activation keeps a persistent released state"
 else
 	bad "vpn.sh release/coord markers missing"
@@ -922,7 +921,7 @@ if grep -q 'CARDINAL_PROBE_TIMEOUT:-4' "$ROOT/files/etc/panel/vpn.sh" \
    && grep -q 'CARDINAL_DNS_TRIES:-2' "$ROOT/files/etc/panel/vpn.sh" \
    && grep -q 'CARDINAL_START_WAIT:-8' "$ROOT/files/etc/panel/vpn.sh" \
    && grep -q 'CARDINAL_OC_WAIT:-8' "$ROOT/files/etc/panel/vpn.sh"; then
-	ok "coordinated start, probe and DNS-check waits are scaled into the 30 second budget"
+	ok "coordinated start, probe and DNS-check waits stay bounded during a switch"
 else
 	bad "coordinated wait scaling missing"
 fi
@@ -1079,13 +1078,13 @@ rm -f "$D/cardinal.released" "$D/tproxy.disabled"
 : > "$STATUS"
 past=$(python3 - <<'PY'
 import time
-print(int(time.time()*1000) - 120000)
+print(int(time.time()*1000) - 1000)
 PY
 )
 rm -f "$CARDINAL_MOCK_STATE"
 CARDINAL_MOCK_TLS=1 CARDINAL_MOCK_CERT="$TMP/cert.pem" CARDINAL_MOCK_KEY="$TMP/key.pem" \
 CARDINAL_MOCK_BIND=127.0.0.1:$FALL CARDINAL_MOCK_TOKEN=$TOKEN CARDINAL_MOCK_ACTIVE=hysteria2 \
-CARDINAL_MOCK_EPOCH=23 CARDINAL_MOCK_PHASE=confirming CARDINAL_MOCK_ACTIVATE_AT_MS=$past \
+CARDINAL_MOCK_EPOCH=23 CARDINAL_MOCK_PHASE=confirming CARDINAL_MOCK_DEADLINE_MS=$past \
 	"$BIN" mock-server >"$TMP/mock-window.log" 2>&1 &
 TLS_PID=$!
 sleep 0.4
@@ -1109,5 +1108,72 @@ else
 fi
 kill "$MOCK_PID" 2>/dev/null || true
 MOCK_PID=
+
+# --- CommitSwitch uses the deadline remembered from ProposeSwitch ---
+: > "$TMP/vpn.log"
+echo naive > "$D/proto"
+rm -f "$D/cardinal.released" "$CARDINAL_MOCK_STATE" "$D/health-ok"
+cat > "$TMP/vpn.sh" <<EOF
+#!/bin/sh
+D="$D"
+log="$TMP/vpn.log"
+echo "\$*" >> "\$log"
+proto=\$(cat "\$D/proto" 2>/dev/null || echo naive)
+case "\$1" in
+  status)
+    echo inst_xray=1
+    echo inst_naive=1
+    echo active_up=1
+    echo proto=\$proto
+    ;;
+  health) echo ok ;;
+  release) echo release >> "\$log" ;;
+  cardinal-proto)
+    echo "\$2" > "\$D/proto"
+    rm -f "\$D/cardinal.released"
+    echo switched "\$2" >> "\$log"
+    echo "budget=\${CARDINAL_PROTO_BUDGET:-}" >> "\$log"
+    ;;
+esac
+EOF
+chmod 755 "$TMP/vpn.sh"
+soon=$(python3 - <<'PY'
+import time
+print(int(time.time()*1000) + 12000)
+PY
+)
+CARDINAL_MOCK_BIND=127.0.0.1:$PORT CARDINAL_MOCK_TOKEN=$TOKEN CARDINAL_MOCK_ACTIVE=naive \
+CARDINAL_MOCK_NEXT=vless CARDINAL_MOCK_EPOCH=31 CARDINAL_MOCK_WAIT=1 \
+CARDINAL_MOCK_DEADLINE_MS=$soon CARDINAL_MOCK_SOCKS=127.0.0.1:$SOCKS \
+	"$BIN" mock-server >"$TMP/mock-deadline.log" 2>&1 &
+MOCK_PID=$!
+sleep 0.3
+CARDINAL_MOCK_TLS=1 CARDINAL_MOCK_CERT="$TMP/cert.pem" CARDINAL_MOCK_KEY="$TMP/key.pem" \
+CARDINAL_MOCK_BIND=127.0.0.1:$FALL CARDINAL_MOCK_TOKEN=$TOKEN CARDINAL_MOCK_ACTIVE=naive \
+CARDINAL_MOCK_NEXT=vless CARDINAL_MOCK_EPOCH=31 CARDINAL_MOCK_DEADLINE_MS=$soon \
+	"$BIN" mock-server >"$TMP/tls-deadline.log" 2>&1 &
+TLS_PID=$!
+sleep 0.2
+# Drop the suite-wide short confirm override so a missing remembered deadline
+# would fall back to the local 90-second budget.
+env -u CARDINAL_CONFIRM_SECS -u CARDINAL_ACTIVATE_SECS "$BIN" daemon >"$TMP/daemon-deadline.log" 2>&1 &
+DAEMON_PID=$!
+i=0
+while [ $i -lt 40 ]; do
+	grep -q '^budget=' "$TMP/vpn.log" && break
+	i=$((i+1)); sleep 0.2
+done
+kill "$DAEMON_PID" 2>/dev/null || true
+wait "$DAEMON_PID" 2>/dev/null || true
+kill "$TLS_PID" 2>/dev/null || true
+TLS_PID=
+kill "$MOCK_PID" 2>/dev/null || true
+MOCK_PID=
+budget=$(sed -n 's/^budget=//p' "$TMP/vpn.log" | head -1)
+if [ -n "$budget" ] && [ "$budget" -ge 1 ] && [ "$budget" -le 12 ]; then
+	ok "CommitSwitch uses the deadline remembered from ProposeSwitch"
+else
+	bad "remembered deadline: budget=$budget log=$(tr '\n' ';' < "$TMP/vpn.log") mock=$(cat "$TMP/mock-deadline.log") daemon=$(cat "$TMP/daemon-deadline.log")"
+fi
 
 if [ "$fail" -eq 0 ]; then echo "All Cardinal v2 tests passed."; else echo "$fail Cardinal v2 test(s) failed." >&2; exit 1; fi
