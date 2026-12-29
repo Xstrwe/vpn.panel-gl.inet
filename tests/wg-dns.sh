@@ -36,19 +36,25 @@ exit 0
 EOF
 chmod 755 "$TMP/bin/"* "$TMP/dnsmasq"
 
+mkdir -p "$TMP/var" "$TMP/resolv"
+printf 'conf-dir=%s,*.conf\n' "$TMP/dns" > "$TMP/var/dnsmasq.conf.cfg1"
+printf 'nameserver 127.0.0.1\n' > "$TMP/resolv/resolv.conf"
 run_wg() {
 	env PATH="$TMP/bin:$PATH" \
 		AURORA_WG_JSON="$TMP/wg.json" AURORA_WG_CACHE="$TMP/wg.resolved" \
-		AURORA_WG_DNS_DIR="$TMP/dns" AURORA_WG_DNS_STATE="$TMP/dns.rules" \
-		AURORA_DNSMASQ_INIT="$TMP/dnsmasq" \
+		AURORA_WG_DNS_STATE="$TMP/dns.rules" AURORA_WG_DNS_DIRS="$TMP/dns.dirs" \
+		AURORA_WG_DNS_RESOLV="$TMP/dns.resolv" \
+		AURORA_DNSMASQ_CONF="$TMP/var/dnsmasq.conf.*" \
+		AURORA_DNSMASQ_INIT="$TMP/dnsmasq" AURORA_RESOLV_CONF="$TMP/resolv/resolv.conf" \
 		sh -c ". '$INIT'; $1"
 }
 
 echo '{"protocol":"wireguard","settings":{"secretKey":"SECRET","address":["10.8.0.2/32"],"mtu":1420,"dns":["10.8.0.1","1.1.1.1"],"peers":[{"publicKey":"PUB","endpoint":"192.0.2.40:51820","allowedIPs":["0.0.0.0/0"]}]}}' > "$TMP/wg.json"
 : > "$TMP/calls.log"
-if run_wg start && grep -qx 'no-resolv' "$TMP/dns/aurora-wireguard-dns.conf" \
+if ( umask 077; run_wg start ) && grep -qx 'no-resolv' "$TMP/dns/aurora-wireguard-dns.conf" \
    && grep -qx 'server=10.8.0.1' "$TMP/dns/aurora-wireguard-dns.conf" \
    && grep -qx 'server=1.1.1.1' "$TMP/dns/aurora-wireguard-dns.conf" \
+   && [ "$(stat -c %a "$TMP/dns/aurora-wireguard-dns.conf")" = 644 ] \
    && grep -qx 'ip rule add to 10.8.0.1 lookup 871 pref 870' "$TMP/calls.log" \
    && grep -qx 'ip rule add to 1.1.1.1 lookup 871 pref 870' "$TMP/calls.log" \
    && grep -qx 'dnsmasq restart' "$TMP/calls.log"; then
@@ -85,6 +91,25 @@ else
 	bad "no dns: $(tr '\n' ';' < "$TMP/calls.log")"
 fi
 run_wg stop >/dev/null 2>&1 || true
+
+# Search domains are names; IPv6 servers are skipped when wg-aurora has no IPv6 address.
+echo '{"protocol":"wireguard","settings":{"secretKey":"SECRET","address":["10.8.0.2/32"],"mtu":1420,"dns":["10.8.0.1","fd00::1","corp.example"],"peers":[{"publicKey":"PUB","endpoint":"192.0.2.40:51820","allowedIPs":["0.0.0.0/0"]}]}}' > "$TMP/wg.json"
+: > "$TMP/calls.log"
+if run_wg start && grep -qx 'server=10.8.0.1' "$TMP/dns/aurora-wireguard-dns.conf" \
+   && ! grep -q 'fd00::1' "$TMP/dns/aurora-wireguard-dns.conf" \
+   && ! grep -q 'ip -6 rule add to fd00::1' "$TMP/calls.log" \
+   && grep -qx 'search corp.example' "$TMP/resolv/resolv.conf" \
+   && grep -qx 'nameserver 127.0.0.1' "$TMP/resolv/resolv.conf"; then
+	ok "WireGuard DNS treats names as search domains and skips IPv6 servers without an IPv6 address"
+else
+	bad "dns classify: $(cat "$TMP/dns/aurora-wireguard-dns.conf" 2>/dev/null) $(cat "$TMP/resolv/resolv.conf") $(tr '\n' ';' < "$TMP/calls.log")"
+fi
+run_wg stop
+if [ "$(cat "$TMP/resolv/resolv.conf")" = "nameserver 127.0.0.1" ]; then
+	ok "stopping WireGuard restores the previous resolv.conf search list"
+else
+	bad "resolv restore: $(cat "$TMP/resolv/resolv.conf")"
+fi
 
 # Activation: old Xray steering is removed before the WireGuard probe.
 echo vless > "$D/proto"

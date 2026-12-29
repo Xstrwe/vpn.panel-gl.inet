@@ -14,9 +14,12 @@ WGCACHE=${AURORA_WG_CACHE:-/etc/xray/wg.resolved}
 WGSIP=${AURORA_WG_SERVER_IP:-/etc/xray/wg.server_ip}
 # wg-quick applies DNS with resolvconf. OpenWrt uses dnsmasq, so the same
 # effect is done here on start and undone on stop. UCI is not changed.
-WGDNSDIR=${AURORA_WG_DNS_DIR:-/tmp/dnsmasq.d}
 WGDNSSTATE=${AURORA_WG_DNS_STATE:-/tmp/aurora-wg-dns.rules}
+WGDNSDIRS=${AURORA_WG_DNS_DIRS:-/tmp/aurora-wg-dns.dirs}
+WGDNSRESOLV=${AURORA_WG_DNS_RESOLV:-/tmp/aurora-wg-dns.resolv}
+DNSMASQ_CONF=${AURORA_DNSMASQ_CONF:-/var/etc/dnsmasq.conf.*}
 DNSMASQ_INIT=${AURORA_DNSMASQ_INIT:-/etc/init.d/dnsmasq}
+RESOLV_CONF=${AURORA_RESOLV_CONF:-/etc/resolv.conf}
 
 wg_fail() { echo "$*" >&2; return 1; }
 
@@ -45,15 +48,43 @@ wg_resolve() {
 	return 1
 }
 
+# conf-dir from each running dnsmasq instance. "dir,*.conf" keeps only the directory.
+# A missing conf-dir uses the OpenWrt 23.05 default /tmp/dnsmasq.<cfg>.d.
+wg_dns_conf_dirs() {
+	for _cf in $DNSMASQ_CONF; do
+		[ -f "$_cf" ] || continue
+		_dir=$(sed -n 's/^conf-dir=//p' "$_cf" | head -1)
+		_dir=${_dir%%,*}
+		if [ -z "$_dir" ]; then
+			_cfg=${_cf##*/dnsmasq.conf.}
+			[ -n "$_cfg" ] && [ "$_cfg" != "$_cf" ] || continue
+			_dir=/tmp/dnsmasq.${_cfg}.d
+		fi
+		printf '%s\n' "$_dir"
+	done | awk 'NF && !seen[$0]++'
+}
+
+wg_has_ipv6() {
+	ip -6 addr show dev "$WGIF" 2>/dev/null | grep -q 'inet6 '
+}
+
 wg_dns_down() {
 	_changed=0
-	for _dir in "$WGDNSDIR" /tmp/dnsmasq.cfg*.d; do
-		[ -d "$_dir" ] || continue
+	{
+		[ -f "$WGDNSDIRS" ] && cat "$WGDNSDIRS"
+		wg_dns_conf_dirs
+	} | awk 'NF && !seen[$0]++' | while IFS= read -r _dir; do
+		[ -n "$_dir" ] || continue
 		if [ -f "$_dir/aurora-wireguard-dns.conf" ]; then
 			rm -f "$_dir/aurora-wireguard-dns.conf"
-			_changed=1
+			echo changed > "$WGDNSDIRS.changed"
 		fi
 	done
+	if [ -f "$WGDNSDIRS.changed" ]; then
+		_changed=1
+		rm -f "$WGDNSDIRS.changed"
+	fi
+	rm -f "$WGDNSDIRS"
 	if [ -f "$WGDNSSTATE" ]; then
 		while IFS= read -r _dns; do
 			[ -n "$_dns" ] || continue
@@ -66,37 +97,79 @@ wg_dns_down() {
 		_changed=1
 	fi
 	[ "$_changed" = 1 ] && [ -x "$DNSMASQ_INIT" ] && "$DNSMASQ_INIT" restart >/dev/null 2>&1
+	if [ -f "$WGDNSRESOLV" ]; then
+		_rf=$RESOLV_CONF
+		[ -L "$_rf" ] && _rf=$(readlink "$_rf")
+		cat "$WGDNSRESOLV" > "$_rf" 2>/dev/null || true
+		rm -f "$WGDNSRESOLV"
+	fi
 	return 0
 }
 
 wg_dns_up() {
 	wg_dns_down
-	_list=$(jq -r '.settings.dns[]? // empty' "$WGJ" 2>/dev/null)
-	[ -n "$_list" ] || return 0
-	mkdir -p "$WGDNSDIR" || return 1
-	{
-		echo "# WireGuard DNS from the saved client config. Removed when the tunnel stops."
-		echo "no-resolv"
-		for _dns in $_list; do
-			echo "server=$_dns"
-		done
-	} > "$WGDNSDIR/aurora-wireguard-dns.conf" || return 1
-	: > "$WGDNSSTATE"
-	for _dns in $_list; do
-		echo "$_dns" >> "$WGDNSSTATE"
+	_servers=
+	_search=
+	for _dns in $(jq -r '.settings.dns[]? // empty' "$WGJ" 2>/dev/null); do
 		case "$_dns" in
 			*:*)
-				ip -6 route replace "$_dns" dev "$WGIF" table "$WGTABLE" 2>/dev/null || return 1
-				ip -6 rule add to "$_dns" lookup "$WGTABLE" pref 870 2>/dev/null || return 1
+				wg_has_ipv6 || continue
+				_servers="$_servers $_dns"
+				;;
+			*[!0-9.]*)
+				_search="$_search $_dns"
 				;;
 			*)
-				ip route replace "$_dns" dev "$WGIF" table "$WGTABLE" 2>/dev/null || return 1
-				ip rule add to "$_dns" lookup "$WGTABLE" pref 870 2>/dev/null || return 1
+				_servers="$_servers $_dns"
 				;;
 		esac
 	done
-	if [ -x "$DNSMASQ_INIT" ]; then
-		"$DNSMASQ_INIT" restart >/dev/null 2>&1 || return 1
+	[ -n "$_servers$_search" ] || return 0
+	if [ -n "$_servers" ]; then
+		_dirs=$(wg_dns_conf_dirs)
+		[ -n "$_dirs" ] || return 1
+		: > "$WGDNSDIRS"
+		: > "$WGDNSSTATE"
+		for _dir in $_dirs; do
+			mkdir -p "$_dir" || return 1
+			echo "$_dir" >> "$WGDNSDIRS"
+			{
+				echo "# WireGuard DNS from the saved client config. Removed when the tunnel stops."
+				echo "no-resolv"
+				for _dns in $_servers; do
+					echo "server=$_dns"
+				done
+			} > "$_dir/aurora-wireguard-dns.conf" || return 1
+			chmod 644 "$_dir/aurora-wireguard-dns.conf" || return 1
+		done
+		for _dns in $_servers; do
+			echo "$_dns" >> "$WGDNSSTATE"
+			case "$_dns" in
+				*:*)
+					ip -6 route replace "$_dns" dev "$WGIF" table "$WGTABLE" 2>/dev/null || return 1
+					ip -6 rule add to "$_dns" lookup "$WGTABLE" pref 870 2>/dev/null || return 1
+					;;
+				*)
+					ip route replace "$_dns" dev "$WGIF" table "$WGTABLE" 2>/dev/null || return 1
+					ip rule add to "$_dns" lookup "$WGTABLE" pref 870 2>/dev/null || return 1
+					;;
+			esac
+		done
+		if [ -x "$DNSMASQ_INIT" ]; then
+			"$DNSMASQ_INIT" restart >/dev/null 2>&1 || return 1
+		fi
+	fi
+	if [ -n "$_search" ]; then
+		_rf=$RESOLV_CONF
+		[ -L "$_rf" ] && _rf=$(readlink "$_rf")
+		[ -f "$_rf" ] || return 1
+		cp "$_rf" "$WGDNSRESOLV" || return 1
+		{
+			cat "$WGDNSRESOLV"
+			printf 'search'
+			for _dns in $_search; do printf ' %s' "$_dns"; done
+			printf '\n'
+		} > "$_rf" || return 1
 	fi
 	return 0
 }
