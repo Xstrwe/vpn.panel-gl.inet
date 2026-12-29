@@ -279,6 +279,9 @@ fi
 if [ -x "$ROOT/tests/wg-quic.sh" ]; then
   "$ROOT/tests/wg-quic.sh" || { echo "ERROR: WireGuard QUIC tests failed" >&2; exit 1; }
 fi
+if [ -x "$ROOT/tests/proto-switch-dns.sh" ]; then
+  "$ROOT/tests/proto-switch-dns.sh" || { echo "ERROR: protocol switch DNS tests failed" >&2; exit 1; }
+fi
 
 echo "Built $FEED/$IPK_NAME"
 echo "Size: $SIZE"

@@ -1367,6 +1367,52 @@ egress_ip(){
   printf '%s\n%s\n' "$key" "$ip" > "$EGRESS_CACHE" 2>/dev/null
   printf '%s\n' "$ip"
 }
+# Target of `vpn.sh proto` can be prepared only when it is installed and has a saved config.
+proto_ready(){
+  case "$1" in
+    vless) [ -s "$D/link.txt" ];;
+    socks) [ -s "$D/socks.json" ];;
+    http) [ -s "$D/http.json" ];;
+    hy2|naive|wg|oc) nat_set "$1"; nat_inst "$1" && [ -s "$NCFG" ];;
+    *) return 1;;
+  esac
+}
+# Stop the active protocol through its own down path so its DNS and steering are released.
+proto_stop_active(){
+  if is_native "$1"; then nat_stop "$1"; else xray_stop; fi
+}
+# A failed switch must not leave the router without the previous protocol.
+proto_restore_active(){
+  echo "$1" > $D/proto
+  PROTO=$1
+  if is_native "$1"; then
+    nat_start "$1" 1 >/dev/null 2>&1 && nat_steer "$1" up >/dev/null 2>&1
+  else
+    xray_enable
+    xrestart >/dev/null 2>&1 && au_tproxy >/dev/null 2>&1
+  fi
+  return 0
+}
+# Cardinal and the panel switch with `vpn.sh proto`. Stop the current protocol first
+# when the VPN is on, so the next protocol resolves its server with normal DNS.
+proto_switch(){
+  _prev=$PROTO
+  _stopped=0
+  if [ "$1" != "$_prev" ] && ! vpn_off && proto_ready "$1"; then
+    proto_stop_active "$_prev"
+    _stopped=1
+  fi
+  _rc=0
+  case "$1" in
+    vless|socks|http) ( gen $D/link.txt "$MODE" "$1" ) || _rc=$?;;
+    *) ( native_switch "$1" ) || _rc=$?;;
+  esac
+  if [ "$_rc" != 0 ]; then
+    [ "$_stopped" = 1 ] && proto_restore_active "$_prev"
+    return "$_rc"
+  fi
+  return 0
+}
 SAVE_ONLY=""
 # The VPN counts as switched off when "Выключить" was pressed, or when the active protocol's service is not running.
 vpn_off(){
@@ -1393,8 +1439,7 @@ httpsave) store_proxy http "$2"; vpn_off && SAVE_ONLY=1; gen $D/link.txt "$MODE"
 store) store_proto "$2" "$3"; echo OK;;
 mergecfg) merge_proxy_cfg "$2" "$3" "$4" "$5"; echo OK;;
 proto) case "$2" in
-    vless|socks|http) gen $D/link.txt "$MODE" "$2";;
-    hy2|naive|wg|oc) native_switch "$2";;
+    vless|socks|http|hy2|naive|wg|oc) proto_switch "$2";;
     *) err "proto vless|hy2|naive|wg|oc|socks|http";;
   esac;;
 mode) case "$2" in ru|all) ;; *) err "mode ru|all";; esac
