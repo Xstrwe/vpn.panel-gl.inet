@@ -257,6 +257,7 @@ to_local() {
 		vless) echo vless ;;
 		hysteria2) echo hy2 ;;
 		openconnect) echo oc ;;
+		wireguard) echo wg ;;
 		*) echo ;;
 	esac
 }
@@ -267,6 +268,7 @@ to_remote() {
 		vless|socks|http) echo vless ;;
 		hy2) echo hysteria2 ;;
 		oc) echo openconnect ;;
+		wg) echo wireguard ;;
 		*) echo "$1" ;;
 	esac
 }
@@ -277,6 +279,7 @@ svc_name() {
 		vless) echo xray-client ;;
 		hy2) echo hysteria-client ;;
 		oc) echo openconnect-client ;;
+		wg) echo wireguard-client ;;
 		*) echo ;;
 	esac
 }
@@ -298,7 +301,7 @@ vpn_is_on() {
 	load_vpn_status
 	[ "$ACTIVE_UP" = 1 ] || return 1
 	case "$CUR_PROTO" in
-		naive|vless|hy2|oc) return 0 ;;
+		naive|vless|hy2|oc|wg) return 0 ;;
 	esac
 	return 1
 }
@@ -322,6 +325,10 @@ target_ready() {
 		oc)
 			[ "$(st_get inst_openconnect)" = 1 ] || [ -x "${VLESS_OC_BIN:-/usr/sbin/openconnect}" ] || return 1
 			[ -s "$OCD/config.json" ] || [ "$(st_get oc_conf)" = 1 ] || return 1
+			;;
+		wg)
+			[ "$(st_get inst_wireguard)" = 1 ] || [ -x "${VLESS_WG_BIN:-/usr/bin/wg}" ] || return 1
+			[ -s "$D/wg.json" ] || [ -s "$D/wg.conf" ] || [ "$(st_get wg_conf)" = 1 ] || return 1
 			;;
 		*) return 1 ;;
 	esac

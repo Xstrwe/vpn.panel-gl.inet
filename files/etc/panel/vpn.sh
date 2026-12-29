@@ -593,12 +593,15 @@ store_wg(){
   awk -F' *= *' '
     /^\[Peer\]/{np++} /^ *#/||NF<2{next}
     {k=tolower($1); gsub(/^ +| +$/,"",k); v=substr($0,index($0,"=")+1); gsub(/^ +| +$/,"",v)}
-    k=="privatekey"{pk=v} k=="address"{ad=v} k=="mtu"{mtu=v}
-    k=="publickey"{pub[np]=v} k=="presharedkey"{psk[np]=v} k=="endpoint"{ep[np]=v} k=="allowedips"{al[np]=v}
+    k=="privatekey"{pk=v} k=="address"{ad=v} k=="mtu"{mtu=v} k=="dns"{dns=v} k=="listenport"{lp=v}
+    k=="publickey"{pub[np]=v} k=="presharedkey"{psk[np]=v} k=="endpoint"{ep[np]=v} k=="allowedips"{al[np]=v} k=="persistentkeepalive"{ka[np]=v}
     function arr(x,  a,n,i,o){n=split(x,a,/ *, */);o="";for(i=1;i<=n;i++)if(a[i]!="")o=o (o?",":"") "\"" a[i] "\"";return "[" o "]"}
     END{ if(pk==""||np<1){print "bad" > "/dev/stderr"; exit 1}
-      printf "{\"protocol\":\"wireguard\",\"settings\":{\"secretKey\":\"%s\",\"address\":%s,\"mtu\":%d,\"peers\":[", pk, arr(ad), (mtu?mtu:1420)
-      for(i=1;i<=np;i++){ printf "%s{\"publicKey\":\"%s\",\"endpoint\":\"%s\",\"allowedIPs\":%s%s}", (i>1?",":""), pub[i], ep[i], arr(al[i]?al[i]:"0.0.0.0/0"), (psk[i]?",\"preSharedKey\":\"" psk[i] "\"":"") }
+      printf "{\"protocol\":\"wireguard\",\"settings\":{\"secretKey\":\"%s\",\"address\":%s,\"mtu\":%d", pk, arr(ad), (mtu?mtu:1420)
+      if(dns!="") printf ",\"dns\":%s", arr(dns)
+      if(lp!="") printf ",\"listenPort\":%d", lp
+      printf ",\"peers\":["
+      for(i=1;i<=np;i++){ printf "%s{\"publicKey\":\"%s\",\"endpoint\":\"%s\",\"allowedIPs\":%s%s%s}", (i>1?",":""), pub[i], ep[i], arr(al[i]?al[i]:"0.0.0.0/0"), (psk[i]?",\"preSharedKey\":\"" psk[i] "\"":""), (ka[i]?",\"persistentKeepalive\":" ka[i]:"") }
       print "]}}" }' /tmp/wg.conf > /tmp/wg.json 2>/dev/null || { rm -f /tmp/wg.conf; err "Does not look like a WireGuard config ([Interface] PrivateKey and [Peer] are required)"; }
   jq -e . /tmp/wg.json >/dev/null 2>&1 || { rm -f /tmp/wg.conf /tmp/wg.json; err "Could not parse the WireGuard config"; }
   umask 077; mv /tmp/wg.json $D/wg.json; mv /tmp/wg.conf $D/wg.conf

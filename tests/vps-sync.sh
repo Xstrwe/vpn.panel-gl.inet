@@ -40,12 +40,14 @@ grep -qx xray-client "\$runf" 2>/dev/null && running=1
 naive=0; grep -qx naive-client "\$runf" 2>/dev/null && naive=1
 hy=0; grep -qx hysteria-client "\$runf" 2>/dev/null && hy=1
 oc=0; grep -qx openconnect-client "\$runf" 2>/dev/null && oc=1
+wg=0; grep -qx wireguard-client "\$runf" 2>/dev/null && wg=1
 active=0
 case "\$proto" in
   vless) active=\$running;;
   naive) active=\$naive;;
   hy2) active=\$hy;;
   oc) active=\$oc;;
+  wg) active=\$wg;;
 esac
 [ -f "\$D/tproxy.disabled" ] && active=0
 case "\$1" in
@@ -58,7 +60,9 @@ case "\$1" in
     echo "inst_hysteria=1"
     echo "inst_naive=1"
     echo "inst_openconnect=1"
+    echo "inst_wireguard=1"
     echo "oc_conf=1"
+    echo "wg_conf=1"
     echo "active_up=\$active"
     echo "proto=\$proto"
     ;;
@@ -75,6 +79,7 @@ case "\$1" in
       naive) echo naive-client >> "\$runf";;
       hy2) echo hysteria-client >> "\$runf";;
       oc) echo openconnect-client >> "\$runf";;
+      wg) echo wireguard-client >> "\$runf";;
     esac
     echo OK
     ;;
@@ -615,6 +620,30 @@ if sh -n "$SYNC" && sh -n "$INIT" && sh -n "$CGI"; then
   ok "sh -n accepts the sync worker, init script and CGI"
 else
   bad "sh -n failed"
+fi
+
+# Shell fallback maps the coordinator name wireguard to the panel proto wg.
+# Force the shell path: the packaged Cardinal binary is aarch64 and is not this test's subject.
+echo '{"protocol":"wireguard","settings":{"peers":[{"endpoint":"192.0.2.40:51820"}]}}' > "$D/wg.json"
+python3 - "$STATEF" <<'PY'
+import json,sys
+p=sys.argv[1]
+j=json.load(open(p))
+j["epoch"]=9
+j["active_protocol"]="wireguard"
+j["order"]=["naive","vless","hysteria2","openconnect","wireguard"]
+json.dump(j, open(p,"w"))
+PY
+echo naive > "$D/proto"
+echo naive-client > "$TMP/running"
+: > "$TMP/vpn.log"
+# Teach the mock to treat wg as a running native protocol.
+# The existing mock ignores unknown proto names for active_up, so record the switch from the log.
+CARDINAL_SYNC_BIN=/nonexistent "$SYNC" poll >/dev/null 2>&1 || true
+if grep -q '^proto wg' "$TMP/vpn.log" && [ "$(cat "$D/proto")" = wg ]; then
+  ok "shell Cardinal fallback maps wireguard to the panel WireGuard client"
+else
+  bad "shell wireguard map: proto=$(cat "$D/proto") log=$(tr '\n' ';' < "$TMP/vpn.log") st=$(cat "$STATUS")"
 fi
 
 if [ "$fail" -eq 0 ]; then echo "All VPS sync tests passed."; else echo "$fail VPS sync test(s) failed." >&2; exit 1; fi

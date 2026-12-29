@@ -34,6 +34,7 @@ printf 'vless://00000000-0000-0000-0000-000000000000@192.0.2.10:443\n' > "$D/lin
 echo 'server: hy.example' > "$HYD/client.yaml"
 echo '{"listen":["socks://127.0.0.1:10828"]}' > "$NAD/config.json"
 echo '{"server":"oc.example"}' > "$OCD/config.json"
+echo '{"protocol":"wireguard","settings":{"peers":[{"endpoint":"192.0.2.40:51820"}]}}' > "$D/wg.json"
 
 cat > "$TMP/vpn.sh" <<EOF
 #!/bin/sh
@@ -51,7 +52,9 @@ case "\$1" in
     echo inst_hysteria=1
     echo inst_naive=1
     echo inst_openconnect=1
+    echo inst_wireguard=1
     echo oc_conf=1
+    echo wg_conf=1
     echo active_up=1
     echo proto=\$proto
     ;;
@@ -190,6 +193,59 @@ if grep -q 'CARDINAL_FALLBACK_PORT' "$ROOT/cardinal/src/config.rs" \
 	ok "fallback port defaults to 8443 and never uses 443"
 else
 	bad "fallback port defaults missing"
+fi
+
+# --- WireGuard is a Cardinal peer: commit waits, then switches to wg ---
+kill "$TLS_PID" 2>/dev/null || true
+TLS_PID=
+: > "$TMP/vpn.log"
+echo naive > "$D/proto"
+rm -f "$D/tproxy.disabled"
+CARDINAL_MOCK_BIND=127.0.0.1:$PORT CARDINAL_MOCK_TOKEN=$TOKEN CARDINAL_MOCK_ACTIVE=naive \
+CARDINAL_MOCK_NEXT=wireguard CARDINAL_MOCK_EPOCH=7 CARDINAL_MOCK_WAIT=1 \
+CARDINAL_MOCK_SOCKS=127.0.0.1:$SOCKS \
+	"$BIN" mock-server >"$TMP/mock-wg.log" 2>&1 &
+MOCK_PID=$!
+sleep 0.3
+start=$(date +%s)
+"$BIN" poll >/dev/null 2>&1 || true
+end=$(date +%s)
+elapsed=$((end-start))
+if [ "$elapsed" -ge 1 ] \
+   && [ "$(cat "$D/proto")" = wg ] \
+   && grep -q '^proto wg' "$TMP/vpn.log" \
+   && grep -q '"remote_protocol":"wireguard"' "$STATUS"; then
+	ok "Cardinal maps wireguard to the panel WireGuard client after the commit wait"
+else
+	bad "wireguard mapping: elapsed=$elapsed proto=$(cat "$D/proto") log=$(tr '\n' ';' < "$TMP/vpn.log") st=$(cat "$STATUS")"
+fi
+kill "$MOCK_PID" 2>/dev/null || true
+MOCK_PID=
+
+# A standard client config keeps DNS and PersistentKeepalive, and wg setconf receives the keepalive.
+WGDIR=$TMP/wgstore
+mkdir -p "$WGDIR"
+cat > "$TMP/wg-standard.conf" <<'WG'
+[Interface]
+PrivateKey = AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEE=
+Address = 10.8.0.2/32
+DNS = 1.1.1.1
+MTU = 1420
+
+[Peer]
+PublicKey = AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEA=
+AllowedIPs = 0.0.0.0/0
+Endpoint = 192.0.2.40:51820
+PersistentKeepalive = 25
+WG
+if VLESS_PANEL_DIR=$WGDIR "$ROOT/files/etc/panel/vpn.sh" store wg "$TMP/wg-standard.conf" >/dev/null \
+   && [ "$(jq -r '.settings.mtu' "$WGDIR/wg.json")" = 1420 ] \
+   && [ "$(jq -r '.settings.dns[0]' "$WGDIR/wg.json")" = 1.1.1.1 ] \
+   && [ "$(jq -r '.settings.peers[0].persistentKeepalive' "$WGDIR/wg.json")" = 25 ] \
+   && grep -q '^PersistentKeepalive = 25$' "$WGDIR/wg.conf"; then
+	ok "a standard WireGuard config keeps DNS, MTU and PersistentKeepalive"
+else
+	bad "wg store: $(cat "$WGDIR/wg.json" 2>/dev/null)"
 fi
 
 if [ "$fail" -eq 0 ]; then echo "All Cardinal v2 tests passed."; else echo "$fail Cardinal v2 test(s) failed." >&2; exit 1; fi

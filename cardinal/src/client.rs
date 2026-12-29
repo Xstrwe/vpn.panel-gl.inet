@@ -167,6 +167,7 @@ fn local_proto(remote: &str) -> Option<&'static str> {
         "vless" => Some("vless"),
         "hysteria2" | "hy2" => Some("hy2"),
         "openconnect" | "oc" => Some("oc"),
+        "wireguard" | "wg" => Some("wg"),
         _ => None,
     }
 }
@@ -175,6 +176,7 @@ fn remote_proto(local: &str) -> String {
     match local {
         "hy2" => "hysteria2".into(),
         "oc" => "openconnect".into(),
+        "wg" => "wireguard".into(),
         "socks" | "http" | "vless" => "vless".into(),
         other => other.to_string(),
     }
@@ -209,6 +211,12 @@ fn target_ready(cfg: &Config, local: &str) -> bool {
             st_get(&st, "inst_openconnect") == "1"
                 || st_get(&st, "oc_conf") == "1"
                 || std::path::Path::new("/usr/sbin/openconnect").exists()
+        }
+        "wg" => {
+            (st_get(&st, "inst_wireguard") == "1"
+                || st_get(&st, "wg_conf") == "1"
+                || std::path::Path::new("/usr/bin/wg").exists())
+                && (cfg.panel_dir.join("wg.json").exists() || cfg.panel_dir.join("wg.conf").exists())
         }
         _ => false,
     }
@@ -807,6 +815,16 @@ mod tests {
         assert!(text.contains("\"ok\":true"), "{text}");
         assert!(text.contains("\"ip_blocked\":false"), "{text}");
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn wireguard_maps_to_the_panel_client() {
+        assert_eq!(local_proto("wireguard"), Some("wg"));
+        assert_eq!(local_proto("wg"), Some("wg"));
+        assert_eq!(remote_proto("wg"), "wireguard");
+        assert_eq!(local_proto("vless"), Some("vless"));
+        assert_eq!(remote_proto("hy2"), "hysteria2");
+        assert_eq!(remote_proto("oc"), "openconnect");
     }
 
     #[test]

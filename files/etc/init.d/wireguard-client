@@ -52,11 +52,13 @@ start() {
 		_map=$(printf '%s' "$_map" | jq -c --arg k "$_ep" --arg v "$_r" '. + {($k):$v}')
 	done
 	jq -r --argjson m "$_map" '
-		"[Interface]\nPrivateKey = \(.settings.secretKey)\n" +
+		"[Interface]\nPrivateKey = \(.settings.secretKey)\n"
+		+ (if .settings.listenPort then "ListenPort = \(.settings.listenPort)\n" else "" end) +
 		([.settings.peers[] | "[Peer]\nPublicKey = \(.publicKey)\n"
 			+ (if .preSharedKey then "PresharedKey = \(.preSharedKey)\n" else "" end)
 			+ (if .endpoint then "Endpoint = \($m[.endpoint] // .endpoint)\n" else "" end)
-			+ "AllowedIPs = \((.allowedIPs // ["0.0.0.0/0"]) | join(","))\n"] | join(""))' "$WGJ" \
+			+ "AllowedIPs = \((.allowedIPs // ["0.0.0.0/0"]) | join(","))\n"
+			+ (if .persistentKeepalive then "PersistentKeepalive = \(.persistentKeepalive)\n" else "" end)] | join(""))' "$WGJ" \
 		| wg setconf "$WGIF" /dev/stdin 2>/tmp/wireguard-client.err \
 		|| { _e=$(tr '\n' ' ' < /tmp/wireguard-client.err); wg_down; wg_fail "wg setconf failed: $_e"; return 1; }
 	for _a in $(jq -r '.settings.address[]? // empty' "$WGJ"); do
