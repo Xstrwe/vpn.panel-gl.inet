@@ -606,8 +606,13 @@ store_wg(){
   jq -e . /tmp/wg.json >/dev/null 2>&1 || { rm -f /tmp/wg.conf /tmp/wg.json; err "Could not parse the WireGuard config"; }
   umask 077; mv /tmp/wg.json $D/wg.json; mv /tmp/wg.conf $D/wg.conf
   _ep=$(jq -r '.settings.peers[0].endpoint // empty' $D/wg.json)
-  _ip=$(resolve_host_ip "${_ep%:*}")
-  [ -n "$_ip" ] && echo "$_ip" > $D/wg.server_ip
+  _h=${_ep%:*}
+  _ip=$(resolve_host_ip "$_h")
+  if [ -n "$_ip" ]; then
+    echo "$_ip" > $D/wg.server_ip
+    # Same "host ip" lines wireguard-client reads from wg.resolved.
+    { grep -v "^$_h " $D/wg.resolved 2>/dev/null; echo "$_h $_ip"; } > $D/wg.resolved.tmp && mv $D/wg.resolved.tmp $D/wg.resolved
+  fi
   return 0
 }
 # OpenConnect card: key=value fields (server, port, user, pass, authgroup, protocol, servercert)

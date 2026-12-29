@@ -11,6 +11,7 @@ WGIF=wg-aurora
 WGTABLE=871
 WGJ=${AURORA_WG_JSON:-/etc/xray/wg.json}
 WGCACHE=${AURORA_WG_CACHE:-/etc/xray/wg.resolved}
+WGSIP=${AURORA_WG_SERVER_IP:-/etc/xray/wg.server_ip}
 
 wg_fail() { echo "$*" >&2; return 1; }
 
@@ -30,6 +31,12 @@ wg_resolve() {
 	fi
 	_ip=$(grep "^$_h " "$WGCACHE" 2>/dev/null | cut -d' ' -f2 | head -1)
 	[ -n "$_ip" ] && { echo "$_ip:$_p"; return 0; }
+	# Configs saved before the cache was filled still have the address from save time.
+	_first=$(jq -r '.settings.peers[0].endpoint // empty' "$WGJ" 2>/dev/null)
+	if [ -n "$_first" ] && [ "$1" = "$_first" ]; then
+		_ip=$(grep -E '^[0-9]+(\.[0-9]+){3}$' "$WGSIP" 2>/dev/null | head -1)
+		[ -n "$_ip" ] && { echo "$_ip:$_p"; return 0; }
+	fi
 	return 1
 }
 
