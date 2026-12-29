@@ -451,8 +451,7 @@ gen(){ # $1 linkfile $2 mode $3 proto   (Xray family only: vless, socks, http)
   else IP=$(nslookup "$H" 2>/dev/null | awk '/^Name:/{n=1} n&&/^Address/{print $NF}' | grep -E '^[0-9]+(\.[0-9]+){3}$' | head -1)
   fi
   [ -n "$IP" ] || err "Could not resolve the server IP $H"
-  umask 077
-  printf '%s\n' "$L" > /tmp/vless.link
+  ( umask 077; printf '%s\n' "$L" > /tmp/vless.link )
   chmod 600 /tmp/vless.link
   ucode $D/gen.uc /tmp/vless.link "$IP" "$2" > /tmp/vless.json 2>/tmp/vless.err || err "$(cat /tmp/vless.err)"
   if [ -z "${VLESS_AU_SKIP_XRAY_TEST:-}" ]; then
@@ -1656,13 +1655,14 @@ cardinal-store) # $2 protocol, $3 mode-600 file; store only, do not start or swi
   case "$2" in vless|hy2|naive|wg|oc) ;; *) err "cardinal-store vless|hy2|naive|wg|oc <file>";; esac
   [ -f "$3" ] || err "cardinal-store needs a settings file"
   _bak=
+  _store_proto=$2
   CARDINAL_STORE_DIR=$(mktemp -d)
   chmod 700 "$CARDINAL_STORE_DIR"
   export CARDINAL_STORE_DIR
   _cleanup_store(){
     rm -rf "$CARDINAL_STORE_DIR"
     [ -n "$_bak" ] && rm -rf "$_bak"
-    [ "$2" = hy2 ] && rm -f /tmp/hy2.link /tmp/hy2.yaml
+    [ "$_store_proto" = hy2 ] && rm -f /tmp/hy2.link /tmp/hy2.yaml
   }
   trap '_cleanup_store' EXIT
   if grep -q '^port=[0-9][0-9]*$' "$3" && [ "$(wc -l < "$3")" -le 1 ]; then

@@ -162,7 +162,8 @@ fn handle(
                         activate_at_ms: 0,
                         in_tunnel_address: state.in_tunnel_address.clone(),
                         protocol_port: state.protocol_port,
-                        client_profile: state.client_profile.clone(),
+                        client_profile: std::env::var("CARDINAL_MOCK_COMMIT_PROFILE")
+                            .unwrap_or_else(|_| state.client_profile.clone()),
                     };
                     let _ = write_frame(
                         &mut stream,
@@ -357,7 +358,8 @@ fn handle_stream<S: Read + Write>(
                         activate_at_ms: 0,
                         in_tunnel_address: state.in_tunnel_address.clone(),
                         protocol_port: state.protocol_port,
-                        client_profile: state.client_profile.clone(),
+                        client_profile: std::env::var("CARDINAL_MOCK_COMMIT_PROFILE")
+                            .unwrap_or_else(|_| state.client_profile.clone()),
                     };
                     let _ = write_frame(stream, &keys.s2c, &mut frames, &Message::Commit(commit));
                 }

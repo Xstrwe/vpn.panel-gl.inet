@@ -177,7 +177,11 @@ impl Config {
         if cfg.interval_sec > 300 {
             cfg.interval_sec = 300;
         }
-        if env::var("CARDINAL_CLIENT").ok().filter(|v| !v.is_empty()).is_none() {
+        if env::var("CARDINAL_CLIENT")
+            .ok()
+            .filter(|v| !v.is_empty())
+            .is_none()
+        {
             cfg.client_name = load_or_create_client_id(&cfg.panel_dir);
         }
         cfg
