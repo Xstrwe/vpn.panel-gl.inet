@@ -48,6 +48,7 @@ pub struct StateMsg {
     pub wait_seconds: u16,
     pub deadline_ms: u64,
     pub activate_at_ms: u64,
+    pub in_tunnel_address: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -57,6 +58,7 @@ pub struct ProposeMsg {
     pub next_protocol: String,
     pub wait_seconds: u16,
     pub deadline_ms: u64,
+    pub in_tunnel_address: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -66,6 +68,7 @@ pub struct CommitMsg {
     pub next_protocol: String,
     pub wait_seconds: u16,
     pub activate_at_ms: u64,
+    pub in_tunnel_address: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -214,6 +217,9 @@ pub fn encode_body(msg: &Message) -> Vec<u8> {
             put_u16(&mut body, s.wait_seconds);
             put_u64(&mut body, s.deadline_ms);
             put_u64(&mut body, s.activate_at_ms);
+            if !s.in_tunnel_address.is_empty() {
+                put_str(&mut body, &s.in_tunnel_address);
+            }
         }
         Message::Propose(p) => {
             put_u64(&mut body, p.epoch);
@@ -221,6 +227,9 @@ pub fn encode_body(msg: &Message) -> Vec<u8> {
             put_str(&mut body, &p.next_protocol);
             put_u16(&mut body, p.wait_seconds);
             put_u64(&mut body, p.deadline_ms);
+            if !p.in_tunnel_address.is_empty() {
+                put_str(&mut body, &p.in_tunnel_address);
+            }
         }
         Message::Commit(c) => {
             put_u64(&mut body, c.epoch);
@@ -228,6 +237,9 @@ pub fn encode_body(msg: &Message) -> Vec<u8> {
             put_str(&mut body, &c.next_protocol);
             put_u16(&mut body, c.wait_seconds);
             put_u64(&mut body, c.activate_at_ms);
+            if !c.in_tunnel_address.is_empty() {
+                put_str(&mut body, &c.in_tunnel_address);
+            }
         }
     }
     body
@@ -270,6 +282,15 @@ impl<'a> Cursor<'a> {
         a.copy_from_slice(b);
         Ok(u64::from_be_bytes(a))
     }
+    fn remaining(&self) -> usize {
+        self.buf.len().saturating_sub(self.i)
+    }
+    fn optional_string(&mut self) -> io::Result<String> {
+        if self.remaining() < 2 {
+            return Ok(String::new());
+        }
+        self.string()
+    }
     fn string(&mut self) -> io::Result<String> {
         let n = self.u16()? as usize;
         let b = self.take(n)?;
@@ -291,6 +312,7 @@ pub fn decode_message(typ: u8, body: &[u8]) -> io::Result<Message> {
             wait_seconds: c.u16()?,
             deadline_ms: c.u64()?,
             activate_at_ms: c.u64()?,
+            in_tunnel_address: c.optional_string()?,
         }),
         MSG_PROPOSE => Message::Propose(ProposeMsg {
             epoch: c.u64()?,
@@ -298,6 +320,7 @@ pub fn decode_message(typ: u8, body: &[u8]) -> io::Result<Message> {
             next_protocol: c.string()?,
             wait_seconds: c.u16()?,
             deadline_ms: c.u64()?,
+            in_tunnel_address: c.optional_string()?,
         }),
         MSG_ACK => Message::Ack {
             epoch: c.u64()?,
@@ -309,6 +332,7 @@ pub fn decode_message(typ: u8, body: &[u8]) -> io::Result<Message> {
             next_protocol: c.string()?,
             wait_seconds: c.u16()?,
             activate_at_ms: c.u64()?,
+            in_tunnel_address: c.optional_string()?,
         }),
         _ => return Err(io::Error::new(io::ErrorKind::InvalidData, "bad type")),
     };
@@ -479,6 +503,7 @@ mod tests {
                     wait_seconds: 60,
                     deadline_ms: 0,
                     activate_at_ms: 0,
+                    in_tunnel_address: String::new(),
                 }),
             )
             .unwrap();

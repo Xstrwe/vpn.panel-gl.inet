@@ -1433,7 +1433,10 @@ proto_switch(){
     fi
     echo "$_prev" > $D/proto
     PROTO=$_prev
-    if [ "$_released" = 1 ] && [ "$_was_running" = 1 ]; then
+    if [ "${CARDINAL_COORD:-0}" = 1 ]; then
+      # The server already stopped the previous protocol. Leave the failed target stopped.
+      proto_release_active "$1" "$1"
+    elif [ "$_released" = 1 ] && [ "$_was_running" = 1 ]; then
       proto_restore_active "$_prev"
     elif [ "$_released" = 1 ]; then
       # The previous service was already down. Keep it down after releasing its rules.
@@ -1469,6 +1472,23 @@ sockssave) store_proxy socks "$2"; vpn_off && SAVE_ONLY=1; gen $D/link.txt "$MOD
 httpsave) store_proxy http "$2"; vpn_off && SAVE_ONLY=1; gen $D/link.txt "$MODE" http;;
 store) store_proto "$2" "$3"; echo OK;;
 mergecfg) merge_proxy_cfg "$2" "$3" "$4" "$5"; echo OK;;
+release)
+  # Stop every protocol's steering, DNS and service. Leave the recorded protocol.
+  # Do not write tproxy.disabled and do not stop vpn-sync-client.
+  $D/tproxy.sh down >/dev/null 2>&1 || true
+  xstop
+  for _q in hy2 naive wg oc; do nat_stop "$_q"; done
+  touch /tmp/cardinal-released
+  echo OK
+  ;;
+cardinal-proto) case "$2" in
+    vless|socks|http|hy2|naive|wg|oc)
+      CARDINAL_COORD=1
+      proto_switch "$2"
+      rm -f /tmp/cardinal-released
+      ;;
+    *) err "cardinal-proto vless|hy2|naive|wg|oc|socks|http";;
+  esac;;
 proto) case "$2" in
     vless|socks|http|hy2|naive|wg|oc) proto_switch "$2";;
     *) err "proto vless|hy2|naive|wg|oc|socks|http";;

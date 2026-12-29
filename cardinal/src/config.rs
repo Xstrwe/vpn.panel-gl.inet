@@ -23,6 +23,35 @@ pub struct Config {
     pub client_name: String,
 }
 
+fn load_or_create_client_id(panel_dir: &std::path::Path) -> String {
+    let path = panel_dir.join("cardinal-client");
+    if let Ok(text) = fs::read_to_string(&path) {
+        let id = text.trim();
+        if !id.is_empty() {
+            return id.to_string();
+        }
+    }
+    let mut raw = [0u8; 8];
+    let _ = getrandom_bytes(&mut raw);
+    let id = format!(
+        "router-{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
+        raw[0], raw[1], raw[2], raw[3], raw[4], raw[5], raw[6], raw[7]
+    );
+    let _ = fs::create_dir_all(panel_dir);
+    let _ = fs::write(&path, format!("{id}\n"));
+    id
+}
+
+fn getrandom_bytes(buf: &mut [u8]) -> Result<(), ()> {
+    // getrandom is a dependency of the crate; read from the OS when available.
+    std::fs::File::open("/dev/urandom")
+        .and_then(|mut f| {
+            use std::io::Read;
+            f.read_exact(buf)
+        })
+        .map_err(|_| ())
+}
+
 fn unquote(v: &str) -> String {
     let v = v.trim();
     if (v.starts_with('"') && v.ends_with('"')) || (v.starts_with('\'') && v.ends_with('\'')) {
@@ -111,6 +140,9 @@ impl Config {
         }
         if cfg.interval_sec > 300 {
             cfg.interval_sec = 300;
+        }
+        if env::var("CARDINAL_CLIENT").ok().filter(|v| !v.is_empty()).is_none() {
+            cfg.client_name = load_or_create_client_id(&cfg.panel_dir);
         }
         cfg
     }

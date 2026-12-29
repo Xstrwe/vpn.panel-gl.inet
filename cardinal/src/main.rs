@@ -53,6 +53,7 @@ fn main() {
                         .ok()
                         .and_then(|v| v.parse().ok())
                         .unwrap_or(0),
+                    in_tunnel_address: env::var("CARDINAL_MOCK_INTUNNEL").unwrap_or_default(),
                 },
                 propose: if next.is_empty() {
                     None
@@ -63,6 +64,7 @@ fn main() {
                         next_protocol: next.clone(),
                         wait_seconds: wait,
                         deadline_ms: 0,
+                        in_tunnel_address: env::var("CARDINAL_MOCK_INTUNNEL").unwrap_or_default(),
                     })
                 },
                 commit: if next.is_empty()
@@ -74,8 +76,9 @@ fn main() {
                         epoch,
                         current_protocol: active,
                         next_protocol: next,
-                        wait_seconds: wait,
+                        wait_seconds: 0,
                         activate_at_ms: 0,
+                        in_tunnel_address: env::var("CARDINAL_MOCK_INTUNNEL").unwrap_or_default(),
                     })
                 },
                 commit_delay_ms: 50,
