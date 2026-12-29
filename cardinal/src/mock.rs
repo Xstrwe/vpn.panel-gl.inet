@@ -41,11 +41,21 @@ fn handle(mut stream: TcpStream, psk: [u8; 32], plan: Arc<Mutex<MockPlan>>, log:
         match msg {
             Message::GetState { client } => {
                 log.lock().unwrap().push(format!("getstate {client}"));
+                if let Ok(path) = std::env::var("CARDINAL_MOCK_LOG") {
+                    let _ = std::fs::OpenOptions::new()
+                        .create(true)
+                        .append(true)
+                        .open(path)
+                        .and_then(|mut f| writeln!(f, "getstate {client}"));
+                }
                 let state = plan.lock().unwrap().state.clone();
                 if write_frame(&mut stream, &keys.s2c, &mut frames, &Message::State(state)).is_err() {
                     break;
                 }
                 answered = true;
+                if std::env::var("CARDINAL_MOCK_DROP").ok().as_deref() == Some("1") {
+                    return;
+                }
                 let propose = plan.lock().unwrap().propose.clone();
                 if let Some(p) = propose {
                     let _ = write_frame(&mut stream, &keys.s2c, &mut frames, &Message::Propose(p));
@@ -139,11 +149,21 @@ fn handle_stream<S: Read + Write>(
         match msg {
             Message::GetState { client } => {
                 log.lock().unwrap().push(format!("getstate {client}"));
+                if let Ok(path) = std::env::var("CARDINAL_MOCK_LOG") {
+                    let _ = std::fs::OpenOptions::new()
+                        .create(true)
+                        .append(true)
+                        .open(path)
+                        .and_then(|mut f| writeln!(f, "getstate {client}"));
+                }
                 let state = plan.lock().unwrap().state.clone();
                 if write_frame(stream, &keys.s2c, &mut frames, &Message::State(state)).is_err() {
                     break;
                 }
                 answered = true;
+                if std::env::var("CARDINAL_MOCK_DROP").ok().as_deref() == Some("1") {
+                    return;
+                }
                 let propose = plan.lock().unwrap().propose.clone();
                 if let Some(p) = propose {
                     let _ = write_frame(stream, &keys.s2c, &mut frames, &Message::Propose(p));
@@ -214,10 +234,16 @@ pub fn socks_proxy(bind: &str, target: &str) -> io::Result<()> {
                 c.write_all(&[0x05, 0x00, 0x00, 0x01, 127, 0, 0, 1, 0, 0])?;
                 let mut c2 = c.try_clone()?;
                 let mut u2 = upstream.try_clone()?;
+                let client_done = c.try_clone()?;
+                let upstream_done = upstream.try_clone()?;
                 thread::spawn(move || {
                     let _ = io::copy(&mut c2, &mut u2);
+                    let _ = client_done.shutdown(std::net::Shutdown::Both);
+                    let _ = upstream_done.shutdown(std::net::Shutdown::Both);
                 });
                 let _ = io::copy(&mut upstream, &mut c);
+                let _ = c.shutdown(std::net::Shutdown::Both);
+                let _ = upstream.shutdown(std::net::Shutdown::Both);
                 Ok(())
             })();
         });

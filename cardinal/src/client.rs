@@ -154,11 +154,16 @@ fn st_get<'a>(st: &'a [(String, String)], key: &str) -> &'a str {
 }
 
 fn vpn_on(cfg: &Config) -> bool {
-    if cfg.panel_dir.join("tproxy.disabled").exists() {
+    if user_vpn_off(cfg) {
         return false;
     }
     let st = vpn_status(cfg);
     st_get(&st, "active_up") == "1"
+}
+
+// The user switched the VPN off. A dead protocol service is not this case.
+fn user_vpn_off(cfg: &Config) -> bool {
+    cfg.panel_dir.join("tproxy.disabled").exists()
 }
 
 fn local_proto(remote: &str) -> Option<&'static str> {
@@ -648,6 +653,40 @@ fn switch_pending(phase: &str) -> bool {
     matches!(phase, "proposing" | "committing")
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Attempt {
+    epoch: u64,
+    active_protocol: String,
+    activate_at_ms: u64,
+}
+
+fn attempt_of(state: &StateMsg) -> Attempt {
+    Attempt {
+        epoch: state.epoch,
+        active_protocol: state.active_protocol.clone(),
+        activate_at_ms: state.activate_at_ms,
+    }
+}
+
+// Seconds still left before activate_at_ms, never more than wait_seconds.
+fn remaining_activate_secs(state: &StateMsg) -> u64 {
+    let cap = if state.wait_seconds == 0 {
+        60
+    } else {
+        state.wait_seconds as u64
+    };
+    if state.activate_at_ms == 0 {
+        return 0;
+    }
+    let now = crate::proto::now_ms();
+    if state.activate_at_ms <= now {
+        return 0;
+    }
+    let remain_ms = state.activate_at_ms - now;
+    let remain_secs = remain_ms.div_ceil(1000);
+    remain_secs.min(cap)
+}
+
 fn idle_timeout() -> Duration {
     let secs = std::env::var("CARDINAL_IDLE_SECS")
         .ok()
@@ -663,7 +702,7 @@ fn reconcile_committed(
     cfg: &Config,
     sess: &Session,
     state: &StateMsg,
-    attempted: &mut Option<u64>,
+    attempted: &mut Option<Attempt>,
 ) {
     if switch_pending(&state.phase) {
         return;
@@ -671,15 +710,27 @@ fn reconcile_committed(
     if state.phase != "idle" && state.phase != "switched" {
         return;
     }
-    let local = remote_proto(st_get(&vpn_status(cfg), "proto"));
+    let proto = st_get(&vpn_status(cfg), "proto").to_string();
+    if proto.is_empty() || local_proto(&state.active_protocol).is_none() {
+        return;
+    }
+    let local = remote_proto(&proto);
     if state.active_protocol.is_empty() || state.active_protocol == local {
+        *attempted = None;
         return;
     }
-    if *attempted == Some(state.epoch) {
+    let key = attempt_of(state);
+    if attempted.as_ref() == Some(&key) {
         return;
     }
-    if !vpn_on(cfg) {
+    // Recovery after a dead service still follows the server. Only the user
+    // switching the VPN off leaves the router where it is.
+    if user_vpn_off(cfg) {
         return;
+    }
+    let remain = remaining_activate_secs(state);
+    if remain > 0 {
+        thread::sleep(Duration::from_secs(remain));
     }
     let commit = CommitMsg {
         epoch: state.epoch,
@@ -693,10 +744,76 @@ fn reconcile_committed(
     } else {
         commit.wait_seconds
     };
-    activate_committed(cfg, sess, &commit, wait);
-    // One activation cycle per epoch. A failed cycle must not run again on the
-    // next reconnect.
-    *attempted = Some(state.epoch);
+    activate_recovery(cfg, sess, &commit, wait);
+    // One activation cycle for this epoch, protocol and activate time. A failed
+    // cycle must not run again until the server reports a different switch.
+    *attempted = Some(key);
+}
+
+// Same activation as CommitSwitch, but a dead local service is not treated as
+// the user turning the VPN off.
+fn activate_recovery(cfg: &Config, sess: &Session, c: &CommitMsg, wait: u16) {
+    if user_vpn_off(cfg) {
+        write_status(
+            cfg,
+            false,
+            "VPN is off",
+            &remote_proto(st_get(&vpn_status(cfg), "proto")),
+            &c.next_protocol,
+            Some(c.epoch),
+            "switched",
+            &c.next_protocol,
+            wait,
+            sess.via,
+        );
+        return;
+    }
+    let Some(local) = local_proto(&c.next_protocol) else {
+        return;
+    };
+    let mut ok = false;
+    for _ in 0..3 {
+        if switch_proto(cfg, local) && health_ok(cfg) {
+            ok = true;
+            break;
+        }
+        thread::sleep(Duration::from_secs(
+            std::env::var("VPS_SYNC_ATTEMPT_PAUSE")
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(1),
+        ));
+    }
+    if ok {
+        set_blocked(cfg, false);
+        write_status(
+            cfg,
+            true,
+            "",
+            &c.next_protocol,
+            &c.next_protocol,
+            Some(c.epoch),
+            "switched",
+            "",
+            wait,
+            sess.via,
+        );
+    } else {
+        set_blocked(cfg, true);
+        write_status(
+            cfg,
+            false,
+            "no protocol passed health after 3 attempts",
+            &remote_proto(st_get(&vpn_status(cfg), "proto")),
+            &c.next_protocol,
+            Some(c.epoch),
+            "switched",
+            &c.next_protocol,
+            wait,
+            sess.via,
+        );
+        set_blocked(cfg, true);
+    }
 }
 
 fn session_loop(
@@ -704,7 +821,7 @@ fn session_loop(
     mut sess: Session,
     once: bool,
     stay_for_switch: bool,
-    attempted: &mut Option<u64>,
+    attempted: &mut Option<Attempt>,
 ) -> io::Result<StateMsg> {
     write_frame(
         &mut sess.stream,
@@ -730,18 +847,23 @@ fn session_loop(
     };
     sess.stream.set_timeouts(idle);
     let mut probe_outstanding = false;
+    let mut got_state = false;
     loop {
         match read_frame(&mut sess.stream, &sess.keys.s2c, &mut sess.frames) {
             Ok(Message::State(s)) => {
                 probe_outstanding = false;
+                got_state = true;
                 apply_state(cfg, &s, sess.via, "");
                 if !once {
                     reconcile_committed(cfg, &sess, &s, attempted);
-                    let local = remote_proto(st_get(&vpn_status(cfg), "proto"));
-                    if *attempted == Some(s.epoch)
+                    let proto = st_get(&vpn_status(cfg), "proto").to_string();
+                    let local = remote_proto(&proto);
+                    if attempted.as_ref() == Some(&attempt_of(&s))
+                        && !proto.is_empty()
+                        && local_proto(&s.active_protocol).is_some()
                         && !s.active_protocol.is_empty()
                         && s.active_protocol != local
-                        && vpn_on(cfg)
+                        && !user_vpn_off(cfg)
                     {
                         write_status(
                             cfg,
@@ -772,7 +894,11 @@ fn session_loop(
             }
             Ok(Message::Commit(c)) => {
                 handle_commit(cfg, &sess, &c)?;
-                *attempted = Some(c.epoch);
+                *attempted = Some(Attempt {
+                    epoch: c.epoch,
+                    active_protocol: c.next_protocol.clone(),
+                    activate_at_ms: c.activate_at_ms,
+                });
                 // Tunnel may drop while the server switches protocols.
                 return Ok(last);
             }
@@ -794,12 +920,18 @@ fn session_loop(
                     return Ok(last);
                 }
                 if e.kind() == io::ErrorKind::UnexpectedEof {
+                    if got_state && !once {
+                        return Ok(last);
+                    }
                     return Err(e);
                 }
                 // A persistent session can be quiet while the server has nothing
                 // to push. Probe with GetState. A second timeout means the peer
                 // is gone or silent, so the daemon must reconnect.
                 if probe_outstanding {
+                    if got_state && !once {
+                        return Ok(last);
+                    }
                     return Err(e);
                 }
                 write_frame(
@@ -812,7 +944,14 @@ fn session_loop(
                 )?;
                 probe_outstanding = true;
             }
-            Err(e) => return Err(e),
+            Err(e) => {
+                // A session that already received State is a successful session.
+                // Ending it must not keep the daemon backoff climbing.
+                if got_state && !once {
+                    return Ok(last);
+                }
+                return Err(e);
+            }
         }
     }
 }

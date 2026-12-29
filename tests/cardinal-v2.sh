@@ -389,4 +389,207 @@ fi
 kill "$MOCK_PID" 2>/dev/null || true
 MOCK_PID=
 
+# Restore the working panel stub for the recovery cases below.
+cat > "$TMP/vpn.sh" <<EOF
+#!/bin/sh
+D="$D"
+log="$TMP/vpn.log"
+echo "\$*" >> "\$log"
+proto=\$(cat "\$D/proto" 2>/dev/null || echo naive)
+up=\$(cat "\$D/active_up" 2>/dev/null || echo 1)
+case "\$1" in
+  status)
+    echo inst_xray=1
+    echo inst_hysteria=1
+    echo inst_naive=1
+    echo active_up=\$up
+    if [ -f "\$D/proto" ]; then echo proto=\$proto; fi
+    ;;
+  health) echo ok ;;
+  proto)
+    echo "\$2" > "\$D/proto"
+    echo switched "\$2" >> "\$log"
+    ;;
+esac
+EOF
+chmod 755 "$TMP/vpn.sh"
+echo 1 > "$D/active_up"
+
+# --- phase switched still waits until activate_at_ms ---
+echo vless > "$D/proto"
+: > "$TMP/vpn.log"
+act=$(python3 - <<'PY'
+import time
+print(int(time.time()*1000) + 3000)
+PY
+)
+CARDINAL_MOCK_PHASE=switched CARDINAL_MOCK_ACTIVATE_AT_MS=$act CARDINAL_MOCK_WAIT=60 \
+CARDINAL_MOCK_BIND=127.0.0.1:$PORT CARDINAL_MOCK_TOKEN=$TOKEN CARDINAL_MOCK_ACTIVE=hysteria2 \
+CARDINAL_MOCK_EPOCH=10 CARDINAL_MOCK_SOCKS=127.0.0.1:$SOCKS \
+	"$BIN" mock-server >"$TMP/mock-wait.log" 2>&1 &
+MOCK_PID=$!
+sleep 0.3
+CARDINAL_IDLE_SECS=2 "$BIN" daemon >"$TMP/daemon-wait.log" 2>&1 &
+DAEMON_PID=$!
+sleep 1
+early=$(cat "$D/proto")
+i=0
+while [ $i -lt 30 ]; do
+	[ "$(cat "$D/proto")" = hy2 ] && break
+	i=$((i+1)); sleep 0.2
+done
+kill "$DAEMON_PID" 2>/dev/null || true
+wait "$DAEMON_PID" 2>/dev/null || true
+if [ "$early" = vless ] && [ "$(cat "$D/proto")" = hy2 ]; then
+	ok "phase switched waits for the remaining activate_at_ms before changing protocol"
+else
+	bad "activate wait: early=$early proto=$(cat "$D/proto") log=$(tr '\n' ';' < "$TMP/vpn.log")"
+fi
+kill "$MOCK_PID" 2>/dev/null || true
+MOCK_PID=
+
+# --- a reused epoch with a different protocol is not suppressed ---
+echo vless > "$D/proto"
+: > "$TMP/vpn.log"
+cat > "$TMP/vpn-fail.sh" <<EOF
+#!/bin/sh
+echo "\$*" >> "$TMP/vpn.log"
+case "\$1" in
+  status) echo active_up=1; echo proto=vless ;;
+  health) echo fail ;;
+  proto) exit 1 ;;
+esac
+EOF
+chmod 755 "$TMP/vpn-fail.sh"
+CARDINAL_MOCK_BIND=127.0.0.1:$PORT CARDINAL_MOCK_TOKEN=$TOKEN CARDINAL_MOCK_ACTIVE=hysteria2 \
+CARDINAL_MOCK_EPOCH=0 CARDINAL_MOCK_SOCKS=127.0.0.1:$SOCKS \
+	"$BIN" mock-server >"$TMP/mock-epoch0.log" 2>&1 &
+MOCK_PID=$!
+sleep 0.3
+CARDINAL_IDLE_SECS=1 VPS_SYNC_VPN_SH=$TMP/vpn-fail.sh VPS_SYNC_ATTEMPT_PAUSE=0 \
+	"$BIN" daemon >"$TMP/daemon-epoch.log" 2>&1 &
+DAEMON_PID=$!
+i=0
+while [ $i -lt 40 ]; do
+	[ "$(grep -c '^proto hy2' "$TMP/vpn.log" || true)" -ge 3 ] && break
+	i=$((i+1)); sleep 0.2
+done
+kill "$MOCK_PID" 2>/dev/null || true
+MOCK_PID=
+CARDINAL_MOCK_BIND=127.0.0.1:$PORT CARDINAL_MOCK_TOKEN=$TOKEN CARDINAL_MOCK_ACTIVE=naive \
+CARDINAL_MOCK_EPOCH=0 CARDINAL_MOCK_ACTIVATE_AT_MS=1 CARDINAL_MOCK_SOCKS=127.0.0.1:$SOCKS \
+	"$BIN" mock-server >"$TMP/mock-epoch1.log" 2>&1 &
+MOCK_PID=$!
+i=0
+while [ $i -lt 40 ]; do
+	grep -q '^proto naive' "$TMP/vpn.log" && break
+	i=$((i+1)); sleep 0.2
+done
+kill "$DAEMON_PID" 2>/dev/null || true
+wait "$DAEMON_PID" 2>/dev/null || true
+if grep -q '^proto hy2' "$TMP/vpn.log" && grep -q '^proto naive' "$TMP/vpn.log"; then
+	ok "a restarted server epoch still applies a different committed protocol"
+else
+	bad "epoch reuse: $(tr '\n' ';' < "$TMP/vpn.log")"
+fi
+kill "$MOCK_PID" 2>/dev/null || true
+MOCK_PID=
+
+# --- unsupported protocol or missing local proto is not an activation failure ---
+echo vless > "$D/proto"
+: > "$TMP/vpn.log"
+rm -f "$STATUS"
+CARDINAL_MOCK_BIND=127.0.0.1:$PORT CARDINAL_MOCK_TOKEN=$TOKEN CARDINAL_MOCK_ACTIVE=not-a-protocol \
+CARDINAL_MOCK_EPOCH=11 CARDINAL_MOCK_SOCKS=127.0.0.1:$SOCKS \
+	"$BIN" mock-server >"$TMP/mock-bad.log" 2>&1 &
+MOCK_PID=$!
+sleep 0.3
+CARDINAL_IDLE_SECS=1 "$BIN" daemon >"$TMP/daemon-bad.log" 2>&1 &
+DAEMON_PID=$!
+sleep 2
+kill "$DAEMON_PID" 2>/dev/null || true
+wait "$DAEMON_PID" 2>/dev/null || true
+if [ "$(cat "$D/proto")" = vless ] && ! grep -q '^proto ' "$TMP/vpn.log" \
+   && ! grep -q 'no protocol passed health' "$STATUS" && ! grep -q '"ip_blocked":true' "$STATUS"; then
+	ok "an unsupported server protocol does not record a failed activation"
+else
+	bad "unsupported: proto=$(cat "$D/proto") log=$(tr '\n' ';' < "$TMP/vpn.log") st=$(cat "$STATUS" 2>/dev/null)"
+fi
+kill "$MOCK_PID" 2>/dev/null || true
+MOCK_PID=
+
+rm -f "$D/proto"
+: > "$TMP/vpn.log"
+rm -f "$STATUS"
+CARDINAL_MOCK_BIND=127.0.0.1:$PORT CARDINAL_MOCK_TOKEN=$TOKEN CARDINAL_MOCK_ACTIVE=hysteria2 \
+CARDINAL_MOCK_EPOCH=12 CARDINAL_MOCK_SOCKS=127.0.0.1:$SOCKS \
+	"$BIN" mock-server >"$TMP/mock-noproto.log" 2>&1 &
+MOCK_PID=$!
+sleep 0.3
+CARDINAL_IDLE_SECS=1 "$BIN" daemon >"$TMP/daemon-noproto.log" 2>&1 &
+DAEMON_PID=$!
+sleep 2
+kill "$DAEMON_PID" 2>/dev/null || true
+wait "$DAEMON_PID" 2>/dev/null || true
+if [ ! -f "$D/proto" ] && ! grep -q '^proto ' "$TMP/vpn.log" \
+   && ! grep -q 'no protocol passed health' "$STATUS" && ! grep -q '"ip_blocked":true' "$STATUS"; then
+	ok "a missing local proto does not record a failed activation"
+else
+	bad "missing proto: log=$(tr '\n' ';' < "$TMP/vpn.log") st=$(cat "$STATUS" 2>/dev/null)"
+fi
+kill "$MOCK_PID" 2>/dev/null || true
+MOCK_PID=
+
+# --- dead service recovers when the user did not turn the VPN off ---
+echo vless > "$D/proto"
+echo 0 > "$D/active_up"
+rm -f "$D/tproxy.disabled"
+: > "$TMP/vpn.log"
+CARDINAL_MOCK_TLS=1 CARDINAL_MOCK_CERT="$TMP/cert.pem" CARDINAL_MOCK_KEY="$TMP/key.pem" \
+CARDINAL_MOCK_BIND=127.0.0.1:$FALL CARDINAL_MOCK_TOKEN=$TOKEN CARDINAL_MOCK_ACTIVE=hysteria2 \
+CARDINAL_MOCK_EPOCH=13 \
+	"$BIN" mock-server >"$TMP/mock-dead.log" 2>&1 &
+TLS_PID=$!
+sleep 0.3
+CARDINAL_IDLE_SECS=2 "$BIN" daemon >"$TMP/daemon-dead.log" 2>&1 &
+DAEMON_PID=$!
+i=0
+while [ $i -lt 40 ]; do
+	[ "$(cat "$D/proto")" = hy2 ] && break
+	i=$((i+1)); sleep 0.2
+done
+kill "$DAEMON_PID" 2>/dev/null || true
+wait "$DAEMON_PID" 2>/dev/null || true
+if [ "$(cat "$D/proto")" = hy2 ]; then
+	ok "a dead local service still follows the Cardinal committed protocol"
+else
+	bad "dead service recovery: proto=$(cat "$D/proto") st=$(cat "$STATUS" 2>/dev/null) tls=$(cat "$TMP/mock-dead.log")"
+fi
+kill "$TLS_PID" 2>/dev/null || true
+TLS_PID=
+echo 1 > "$D/active_up"
+
+# --- repeated drops after State reconnect without climbing to the 30s backoff ---
+echo vless > "$D/proto"
+: > "$TMP/mock-drop.log"
+CARDINAL_MOCK_DROP=1 CARDINAL_MOCK_LOG=$TMP/mock-drop.log \
+CARDINAL_MOCK_BIND=127.0.0.1:$PORT CARDINAL_MOCK_TOKEN=$TOKEN CARDINAL_MOCK_ACTIVE=vless \
+CARDINAL_MOCK_EPOCH=14 CARDINAL_MOCK_SOCKS=127.0.0.1:$SOCKS \
+	"$BIN" mock-server >"$TMP/mock-drop.err" 2>&1 &
+MOCK_PID=$!
+sleep 0.3
+CARDINAL_IDLE_SECS=1 "$BIN" daemon >"$TMP/daemon-drop.log" 2>&1 &
+DAEMON_PID=$!
+sleep 6
+kill "$DAEMON_PID" 2>/dev/null || true
+wait "$DAEMON_PID" 2>/dev/null || true
+drops=$(grep -c '^getstate ' "$TMP/mock-drop.log" || true)
+if [ "$drops" -ge 6 ]; then
+	ok "sessions that received State reconnect without waiting out the daemon backoff"
+else
+	bad "backoff reset: drops=$drops log=$(tr '\n' ';' < "$TMP/mock-drop.log")"
+fi
+kill "$MOCK_PID" 2>/dev/null || true
+MOCK_PID=
+
 if [ "$fail" -eq 0 ]; then echo "All Cardinal v2 tests passed."; else echo "$fail Cardinal v2 test(s) failed." >&2; exit 1; fi

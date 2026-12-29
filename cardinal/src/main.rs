@@ -38,16 +38,21 @@ fn main() {
                 token,
                 state: StateMsg {
                     epoch,
-                    phase: if next.is_empty() {
-                        "idle".into()
-                    } else {
-                        "proposing".into()
-                    },
+                    phase: env::var("CARDINAL_MOCK_PHASE").unwrap_or_else(|_| {
+                        if next.is_empty() {
+                            "idle".into()
+                        } else {
+                            "proposing".into()
+                        }
+                    }),
                     active_protocol: active.clone(),
                     next_protocol: next.clone(),
                     wait_seconds: wait,
                     deadline_ms: 0,
-                    activate_at_ms: 0,
+                    activate_at_ms: env::var("CARDINAL_MOCK_ACTIVATE_AT_MS")
+                        .ok()
+                        .and_then(|v| v.parse().ok())
+                        .unwrap_or(0),
                 },
                 propose: if next.is_empty() {
                     None
