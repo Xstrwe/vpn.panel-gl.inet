@@ -6,8 +6,64 @@ function dec(s) {
 	s = replace(s, /\+/g, ' ');
 	return replace(s, /%([0-9A-Fa-f]{2})/g, (m, h) => chr(hex(h)));
 }
+function is_ipv4(s) {
+	return match(s, /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/) != null;
+}
+function is_ipv6(s) {
+	return index(s, ':') >= 0;
+}
+function split_host_port(addr, defport) {
+	addr = trim(addr || '');
+	if (addr == '') return [ '127.0.0.1', defport ];
+	if (substr(addr, 0, 1) == '[') {
+		let end = index(addr, ']');
+		if (end > 0) {
+			let host = substr(addr, 1, end - 1);
+			let rest = substr(addr, end + 1);
+			let port = defport;
+			if (substr(rest, 0, 1) == ':' && rest != ':') port = +substr(rest, 1);
+			return [ host, port ];
+		}
+	}
+	let colon = rindex(addr, ':');
+	if (colon > 0 && index(addr, ':') == colon) {
+		return [ substr(addr, 0, colon), +substr(addr, colon + 1) ];
+	}
+	return [ addr, defport ];
+}
+function cardinal_dest() {
+	let port = +(getenv('CARDINAL_TUNNEL_PORT') || '17892');
+	if (port <= 0) port = 17892;
+	let addr = trim(getenv('CARDINAL_INTUNNEL') || '');
+	if (addr == '') {
+		let panel = getenv('VLESS_PANEL_DIR') || '/etc/xray';
+		let saved = fs.readfile(panel + '/cardinal-intunnel') || '';
+		for (let line in split(saved, '\n')) {
+			line = trim(line);
+			if (line == '') continue;
+			let sp = index(line, ' ');
+			addr = sp < 0 ? line : trim(substr(line, sp + 1));
+			if (addr != '') break;
+		}
+	}
+	return split_host_port(addr, port);
+}
+function cardinal_rule() {
+	let dest = cardinal_dest();
+	let host = dest[0], port = dest[1];
+	let rule = { type: 'field', inboundTag: [ 'socks' ], network: 'tcp', port: '' + port, outboundTag: 'proxy' };
+	if (is_ipv4(host) || is_ipv6(host)) rule.ip = [ host ];
+	else rule.domain = [ host ];
+	return rule;
+}
 function rules_for(mode) {
-	let rules = [ { type: 'field', inboundTag: [ 'dns-in' ], outboundTag: 'proxy' }, { type: 'field', ip: [ 'geoip:private' ], outboundTag: 'direct' } ];
+	// SOCKS to the Cardinal in-tunnel address must leave through proxy. geoip:private
+	// would otherwise send 127.0.0.1 to the router's own loopback.
+	let rules = [
+		{ type: 'field', inboundTag: [ 'dns-in' ], outboundTag: 'proxy' },
+		cardinal_rule(),
+		{ type: 'field', ip: [ 'geoip:private' ], outboundTag: 'direct' }
+	];
 	if (mode != 'all') {
 		push(rules, { type: 'field', domain: [ 'geosite:category-ru', 'regexp:\\.(ru|su|xn--p1ai|xn--d1acj3b|moscow|tatar)$' ], outboundTag: 'direct' });
 		push(rules, { type: 'field', ip: [ 'geoip:ru' ], outboundTag: 'direct' });

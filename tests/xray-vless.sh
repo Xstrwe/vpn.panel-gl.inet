@@ -161,6 +161,27 @@ fi
 printf '%s\n' '{"address":"192.0.2.80","port":1080,"user":"alice","pass":"secret"}' > "$TMP/socks.json"
 printf '%s\n' '{"address":"192.0.2.81","port":8443,"user":"","pass":"","tls":true,"sni":"proxy.example","allowInsecure":false}' > "$TMP/http.json"
 ucode_gen "$ROOT/files/etc/xray/gen.uc" --base ru > "$TMP/base.json"
+if jq -e '
+  (.routing.rules | map(.ip==["geoip:private"]) | index(true)) as $priv
+  | (.routing.rules | map(select(.inboundTag==["socks"] and .outboundTag=="proxy" and .network=="tcp")) | .[0]) as $card
+  | $card != null
+    and $priv != null
+    and ((.routing.rules | map(.inboundTag==["socks"] and .outboundTag=="proxy") | index(true)) < $priv)
+    and $card.ip == ["127.0.0.1"]
+    and $card.port == "17892"
+    and ([.routing.rules[] | select(.outboundTag=="direct")] | length) >= 1
+' "$TMP/base.json" >/dev/null; then
+	ok "generated Xray config sends only SOCKS Cardinal in-tunnel TCP through proxy before geoip:private"
+else
+	bad "cardinal route: $(jq -c '.routing.rules' "$TMP/base.json")"
+fi
+CARDINAL_INTUNNEL='10.9.0.1:17911' ucode_gen "$ROOT/files/etc/xray/gen.uc" --base ru > "$TMP/base-adv.json"
+if [ "$(jq -r '.routing.rules[]|select(.inboundTag==["socks"])|.ip[0]' "$TMP/base-adv.json")" = 10.9.0.1 ] \
+   && [ "$(jq -r '.routing.rules[]|select(.inboundTag==["socks"])|.port' "$TMP/base-adv.json")" = 17911 ]; then
+	ok "generated Cardinal route follows the advertised in-tunnel address"
+else
+	bad "advertised route: $(jq -c '.routing.rules[1]' "$TMP/base-adv.json")"
+fi
 if "$ROOT/files/etc/panel/vpn.sh" mergecfg socks "$TMP/base.json" "$TMP/socks.json" "$TMP/out.socks.json" >/dev/null \
    && [ "$(jq -r '.outbounds[]|select(.tag=="proxy")|.settings.address' "$TMP/out.socks.json")" = 192.0.2.80 ] \
    && [ "$(jq -r '.outbounds[]|select(.tag=="proxy")|.settings|has("servers")' "$TMP/out.socks.json")" = false ] \

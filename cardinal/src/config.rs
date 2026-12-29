@@ -27,23 +27,59 @@ fn load_or_create_client_id(panel_dir: &std::path::Path) -> String {
     let path = panel_dir.join("cardinal-client");
     if let Ok(text) = fs::read_to_string(&path) {
         let id = text.trim();
-        if !id.is_empty() {
+        if !id.is_empty() && id != "router-0000000000000000" {
             return id.to_string();
         }
     }
     let mut raw = [0u8; 8];
-    let _ = getrandom_bytes(&mut raw);
+    let mut filled = false;
+    for _ in 0..8 {
+        if getrandom_bytes(&mut raw).is_ok() && raw.iter().any(|b| *b != 0) {
+            filled = true;
+            break;
+        }
+    }
+    if !filled {
+        // Last resort that is still unique enough to persist, never the all-zero id.
+        let mix = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(1)
+            ^ ((std::process::id() as u128) << 32)
+            ^ 0x9e37_79b9_7f4a_7c15;
+        raw.copy_from_slice(&mix.to_le_bytes()[..8]);
+        if raw.iter().all(|b| *b == 0) {
+            raw[0] = 1;
+        }
+    }
     let id = format!(
         "router-{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
         raw[0], raw[1], raw[2], raw[3], raw[4], raw[5], raw[6], raw[7]
     );
     let _ = fs::create_dir_all(panel_dir);
-    let _ = fs::write(&path, format!("{id}\n"));
+    let tmp = panel_dir.join("cardinal-client.tmp");
+    if fs::write(&tmp, format!("{id}\n")).is_ok() {
+        if let Ok(f) = fs::File::open(&tmp) {
+            let _ = f.sync_all();
+        }
+        let _ = fs::rename(&tmp, &path);
+        if let Ok(dir) = fs::File::open(panel_dir) {
+            let _ = dir.sync_all();
+        }
+    }
+    if let Ok(text) = fs::read_to_string(&path) {
+        let saved = text.trim();
+        if !saved.is_empty() {
+            return saved.to_string();
+        }
+    }
     id
 }
 
 fn getrandom_bytes(buf: &mut [u8]) -> Result<(), ()> {
-    // getrandom is a dependency of the crate; read from the OS when available.
+    if getrandom::getrandom(buf).is_ok() {
+        return Ok(());
+    }
     std::fs::File::open("/dev/urandom")
         .and_then(|mut f| {
             use std::io::Read;

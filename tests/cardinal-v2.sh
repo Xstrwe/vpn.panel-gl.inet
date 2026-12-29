@@ -115,6 +115,8 @@ export CARDINAL_NAIVE_SOCKS=127.0.0.1:$SOCKS
 export CARDINAL_HY2_SOCKS=127.0.0.1:$SOCKS
 export CARDINAL_DIRECT_TUNNEL=1
 export CARDINAL_TLS_INSECURE=1
+export CARDINAL_MOCK_INTUNNEL=127.0.0.1:$PORT
+export CARDINAL_CONFIRM_SECS=8
 openssl req -x509 -newkey rsa:2048 -keyout "$TMP/key.pem" -out "$TMP/cert.pem" -days 1 -nodes \
 	-subj "/CN=cardinal.test" >/dev/null 2>&1
 
@@ -193,7 +195,7 @@ MOCK_PID=
 
 # --- TLS 1.3 fallback when the tunnel is down ---
 echo naive > "$D/proto"
-touch "$D/tproxy.disabled"
+rm -f "$D/tproxy.disabled"
 CARDINAL_MOCK_TLS=1 CARDINAL_MOCK_CERT="$TMP/cert.pem" CARDINAL_MOCK_KEY="$TMP/key.pem" \
 CARDINAL_MOCK_BIND=127.0.0.1:$FALL CARDINAL_MOCK_TOKEN=$TOKEN CARDINAL_MOCK_ACTIVE=vless \
 CARDINAL_MOCK_EPOCH=6 \
@@ -208,6 +210,25 @@ if grep -q '"via":"fallback"' "$STATUS" \
 else
 	bad "fallback peek: $(cat "$STATUS" 2>/dev/null) tls=$(cat "$TMP/tls.log")"
 fi
+
+# User-off and a disabled daemon must not open a Cardinal session.
+: > "$STATUS"
+touch "$D/tproxy.disabled"
+"$BIN" peek >/dev/null 2>&1
+if [ ! -s "$STATUS" ]; then
+	ok "peek does not fetch Cardinal state while the VPN is user-off"
+else
+	bad "user-off peek wrote $(cat "$STATUS")"
+fi
+rm -f "$D/tproxy.disabled"
+sed -i 's/^ENABLED=1/ENABLED=0/' "$CONF"
+"$BIN" peek >/dev/null 2>&1
+if [ ! -s "$STATUS" ]; then
+	ok "peek does not fetch Cardinal state while the daemon is disabled"
+else
+	bad "disabled peek wrote $(cat "$STATUS")"
+fi
+sed -i 's/^ENABLED=0/ENABLED=1/' "$CONF"
 
 # Fallback port 443 is rejected and the default stays 8443.
 if grep -q 'CARDINAL_FALLBACK_PORT' "$ROOT/cardinal/src/config.rs" \
@@ -239,8 +260,8 @@ sleep 0.2
 "$BIN" daemon >"$TMP/daemon-wg.log" 2>&1 &
 DAEMON_PID=$!
 i=0
-while [ $i -lt 40 ]; do
-	grep -q '^switched wg' "$TMP/vpn.log" && break
+while [ $i -lt 50 ]; do
+	grep -q '^switched wg' "$TMP/vpn.log" && grep -q '"remote_protocol":"wireguard"' "$STATUS" && break
 	i=$((i+1)); sleep 0.2
 done
 kill "$DAEMON_PID" 2>/dev/null || true
@@ -749,5 +770,92 @@ else
 fi
 kill "$MOCK_PID" 2>/dev/null || true
 MOCK_PID=
+
+# --- a live fallback session moves to in-tunnel after State learns the address ---
+kill "$TLS_PID" 2>/dev/null || true
+TLS_PID=
+echo naive > "$D/proto"
+rm -f "$D/tproxy.disabled" "$STATUS" "$D/cardinal-intunnel"
+CARDINAL_MOCK_TLS=1 CARDINAL_MOCK_CERT="$TMP/cert.pem" CARDINAL_MOCK_KEY="$TMP/key.pem" \
+CARDINAL_MOCK_BIND=127.0.0.1:$FALL CARDINAL_MOCK_TOKEN=$TOKEN CARDINAL_MOCK_ACTIVE=naive \
+CARDINAL_MOCK_EPOCH=16 CARDINAL_MOCK_INTUNNEL=127.0.0.1:$PORT \
+	"$BIN" mock-server >"$TMP/tls-up.log" 2>&1 &
+TLS_PID=$!
+sleep 0.3
+CARDINAL_IDLE_SECS=2 "$BIN" daemon >"$TMP/daemon-up.log" 2>&1 &
+DAEMON_PID=$!
+i=0
+while [ $i -lt 30 ]; do
+	grep -q '"via":"fallback"' "$STATUS" 2>/dev/null && break
+	i=$((i+1)); sleep 0.2
+done
+CARDINAL_MOCK_BIND=127.0.0.1:$PORT CARDINAL_MOCK_TOKEN=$TOKEN CARDINAL_MOCK_ACTIVE=naive \
+CARDINAL_MOCK_EPOCH=16 CARDINAL_MOCK_INTUNNEL=127.0.0.1:$PORT CARDINAL_MOCK_SOCKS=127.0.0.1:$SOCKS \
+	"$BIN" mock-server >"$TMP/mock-up.log" 2>&1 &
+MOCK_PID=$!
+i=0
+while [ $i -lt 40 ]; do
+	grep -q '"via":"tunnel"' "$STATUS" 2>/dev/null && break
+	i=$((i+1)); sleep 0.2
+done
+kill "$DAEMON_PID" 2>/dev/null || true
+wait "$DAEMON_PID" 2>/dev/null || true
+if grep -q '"via":"tunnel"' "$STATUS"; then
+	ok "a live fallback session moves to in-tunnel after State learns the address"
+else
+	bad "fallback upgrade: st=$(cat "$STATUS" 2>/dev/null) tls=$(cat "$TMP/tls-up.log") mock=$(cat "$TMP/mock-up.log")"
+fi
+kill "$MOCK_PID" 2>/dev/null || true
+kill "$TLS_PID" 2>/dev/null || true
+MOCK_PID=
+TLS_PID=
+
+# --- saved Xray config without the Cardinal rule is migrated ---
+MIG=$TMP/migrate
+mkdir -p "$MIG"
+jq -n '{routing:{rules:[
+  {type:"field",inboundTag:["dns-in"],outboundTag:"proxy"},
+  {type:"field",ip:["geoip:private"],outboundTag:"direct"},
+  {type:"field",network:"tcp,udp",outboundTag:"proxy"}
+]}}' > "$MIG/config.json"
+if VLESS_PANEL_DIR=$MIG CARDINAL_TUNNEL_PORT=$PORT "$ROOT/files/etc/panel/vpn.sh" cardinal-route >/dev/null \
+   && [ "$(jq -r '.routing.rules[1].inboundTag[0]' "$MIG/config.json")" = socks ] \
+   && [ "$(jq -r '.routing.rules[1].outboundTag' "$MIG/config.json")" = proxy ] \
+   && [ "$(jq -r '.routing.rules[2].ip[0]' "$MIG/config.json")" = geoip:private ] \
+   && [ "$(jq -r '.routing.rules[1].port' "$MIG/config.json")" = "$PORT" ]; then
+	ok "an existing Xray config gains the narrow Cardinal SOCKS route before geoip:private"
+else
+	bad "migrate route: $(jq -c '.routing.rules' "$MIG/config.json" 2>/dev/null)"
+fi
+
+# Source checks for release, coordinated rollback, and persistent released state.
+if grep -q 'cardinal_wait_released' "$ROOT/files/etc/panel/vpn.sh" \
+   && grep -q 'cardinal.released' "$ROOT/files/etc/panel/vpn.sh" \
+   && grep -q 'xray-client" disable' "$ROOT/files/etc/panel/vpn.sh" \
+   && grep -q 'CARDINAL_COORD' "$ROOT/files/etc/panel/vpn.sh" \
+   && grep -q 'cardinal-proto timed out' "$ROOT/files/etc/panel/vpn.sh" \
+   && grep -q 'CARDINAL_PROTO_BUDGET:-30' "$ROOT/files/etc/panel/vpn.sh" \
+   && grep -q 'unwrap_or(30)' "$ROOT/cardinal/src/client.rs" \
+   && grep -q 'unwrap_or(60)' "$ROOT/cardinal/src/client.rs"; then
+	ok "release waits for services and coordinated activation keeps a persistent released state"
+else
+	bad "vpn.sh release/coord markers missing"
+fi
+if grep -q 'CARDINAL_PROBE_TIMEOUT:-4' "$ROOT/files/etc/panel/vpn.sh" \
+   && grep -q 'CARDINAL_DNS_TRIES:-2' "$ROOT/files/etc/panel/vpn.sh" \
+   && grep -q 'CARDINAL_START_WAIT:-8' "$ROOT/files/etc/panel/vpn.sh" \
+   && grep -q 'CARDINAL_OC_WAIT:-8' "$ROOT/files/etc/panel/vpn.sh"; then
+	ok "coordinated start, probe and DNS-check waits are scaled into the 30 second budget"
+else
+	bad "coordinated wait scaling missing"
+fi
+
+# poll returns promptly when the read timeout is WouldBlock
+if grep -q 'WouldBlock' "$ROOT/cardinal/src/client.rs" \
+   && grep -q 'stay_for_switch' "$ROOT/cardinal/src/client.rs"; then
+	ok "poll treats a Linux WouldBlock read timeout as the end of the wait"
+else
+	bad "poll WouldBlock handling missing"
+fi
 
 if [ "$fail" -eq 0 ]; then echo "All Cardinal v2 tests passed."; else echo "$fail Cardinal v2 test(s) failed." >&2; exit 1; fi

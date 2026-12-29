@@ -63,10 +63,12 @@ xports_up(){ # 0 when both tcp 10808 and 12346 listen
 xstop(){
   $INITD/xray-client stop >>/tmp/xray-restart.err 2>&1
   # wait up to 10s for xray to exit, then kill it
-  i=0; while [ $i -lt 10 ] && pidof xray >/dev/null; do sleep 1; i=$((i+1)); done
+  _xw=10
+  [ "${CARDINAL_COORD:-0}" = 1 ] && _xw=4
+  i=0; while [ $i -lt $_xw ] && pidof xray >/dev/null; do sleep 1; i=$((i+1)); done
   pidof xray >/dev/null && { killall -9 xray >/dev/null 2>&1; sleep 1; }
   # wait until the listen ports are released (a second instance would fail to bind)
-  i=0; while [ $i -lt 10 ] && xports_busy; do sleep 1; i=$((i+1)); done
+  i=0; while [ $i -lt $_xw ] && xports_busy; do sleep 1; i=$((i+1)); done
 }
 # Stop and start Xray. Under load the new process can fail to bind 12346 for up
 # to about a minute after the old one died (connections left over from it), so a
@@ -150,12 +152,14 @@ nat_inst(){
 }
 # One connectivity check through the protocol's own local entry (never through another protocol).
 nat_probe_once(){
+  _pt=12
+  [ "${CARDINAL_COORD:-0}" = 1 ] && _pt=${CARDINAL_PROBE_TIMEOUT:-4}
   case "$1" in
-    hy2) _c=$(curl -s -o /dev/null -m 12 -w '%{http_code}' --socks5-hostname 127.0.0.1:10818 https://www.google.com/generate_204 2>/dev/null);;
-    naive) _c=$(curl -s -o /dev/null -m 12 -w '%{http_code}' --socks5-hostname 127.0.0.1:10828 https://www.google.com/generate_204 2>/dev/null);;
-    wg) _c=$(curl -4 -s -o /dev/null -m 12 -w '%{http_code}' --interface "$WGIF" https://www.google.com/generate_204 2>/dev/null);;
-    oc) _c=$(curl -4 -s -o /dev/null -m 12 -w '%{http_code}' --interface "$OCIF" https://www.google.com/generate_204 2>/dev/null);;
-    *) _c=$(curl -s -o /dev/null -m 12 -w '%{http_code}' --socks5-hostname 127.0.0.1:10808 https://www.google.com/generate_204 2>/dev/null);;
+    hy2) _c=$(curl -s -o /dev/null -m "$_pt" -w '%{http_code}' --socks5-hostname 127.0.0.1:10818 https://www.google.com/generate_204 2>/dev/null);;
+    naive) _c=$(curl -s -o /dev/null -m "$_pt" -w '%{http_code}' --socks5-hostname 127.0.0.1:10828 https://www.google.com/generate_204 2>/dev/null);;
+    wg) _c=$(curl -4 -s -o /dev/null -m "$_pt" -w '%{http_code}' --interface "$WGIF" https://www.google.com/generate_204 2>/dev/null);;
+    oc) _c=$(curl -4 -s -o /dev/null -m "$_pt" -w '%{http_code}' --interface "$OCIF" https://www.google.com/generate_204 2>/dev/null);;
+    *) _c=$(curl -s -o /dev/null -m "$_pt" -w '%{http_code}' --socks5-hostname 127.0.0.1:10808 https://www.google.com/generate_204 2>/dev/null);;
   esac
   [ "$_c" = 204 ]
 }
@@ -172,9 +176,15 @@ nat_probe(){
 nat_dns_check(){
   if [ -n "${VLESS_AU_DNSCHECK:-}" ]; then sh "$VLESS_AU_DNSCHECK"; return $?; fi
   _n=0
-  while [ $_n -lt 4 ]; do
+  _dns_tries=4
+  _dns_pause=2
+  if [ "${CARDINAL_COORD:-0}" = 1 ]; then
+    _dns_tries=${CARDINAL_DNS_TRIES:-2}
+    _dns_pause=${CARDINAL_DNS_PAUSE:-1}
+  fi
+  while [ $_n -lt "$_dns_tries" ]; do
     nslookup www.google.com 127.0.0.1 2>/dev/null | awk '/^Name:/{n=1} n&&/^Address/{f=1} END{exit !f}' && return 0
-    _n=$((_n+1)); sleep 2
+    _n=$((_n+1)); sleep "$_dns_pause"
   done
   return 1
 }
@@ -214,6 +224,7 @@ nat_drop_other_steer(){ # $1 protocol that is becoming active; sets _removed
   done
 }
 nat_restore_steer(){ # $1 space-separated protocols whose steering was removed
+  [ "${CARDINAL_COORD:-0}" = 1 ] && return 0
   for _r in $1; do
     case "$_r" in
       xray) [ -f "$D/tproxy.disabled" ] || au_tproxy;;
@@ -244,6 +255,11 @@ xray_stop(){
   svc xray-client 0
 }
 xray_rollback(){ # restore Xray's previous state after a failed start ($1 = previous protocol)
+  if [ "${CARDINAL_COORD:-0}" = 1 ]; then
+    # The previous protocol is already released. Do not restart Xray or tproxy.
+    xray_stop
+    err "Xray did not start"
+  fi
   cp $D/config.prev.json $D/config.json 2>/dev/null
   echo "$1" > $D/proto; echo "$MODE" > $D/mode
   if is_native "$1"; then xray_stop; else xrestart; au_tproxy; fi
@@ -345,6 +361,11 @@ native_switch(){
   if ! nat_activate "$P"; then
     reason=$NERR
     nat_rst "$P" "$B"
+    if [ "${CARDINAL_COORD:-0}" = 1 ]; then
+      nat_stop "$P"
+      rm -rf "$B"
+      err "$reason"
+    fi
     if [ "$PREVP" = "$P" ]; then
       nat_start "$P" 1 >/dev/null 2>&1 && nat_steer "$P" up >/dev/null 2>&1
     else
@@ -391,6 +412,7 @@ steer_present(){
   esac
 }
 gen(){ # $1 linkfile $2 mode $3 proto   (Xray family only: vless, socks, http)
+  export VLESS_PANEL_DIR="$D"
   P=${3:-$PROTO}
   PREVP=$PROTO
   case "$P" in vless|socks|http) ;; *) err "gen: $P does not use Xray";; esac
@@ -415,6 +437,7 @@ gen(){ # $1 linkfile $2 mode $3 proto   (Xray family only: vless, socks, http)
     fi
     cp $D/config.json $D/config.prev.json 2>/dev/null
     mv /tmp/vless.json $D/config.json
+    cardinal_ensure_route || true
     [ -n "$IP" ] && echo "$IP" > $D/server_ip
     echo "$2" > $D/mode
     echo "$P" > $D/proto
@@ -443,6 +466,7 @@ gen(){ # $1 linkfile $2 mode $3 proto   (Xray family only: vless, socks, http)
   fi
   cp $D/config.json $D/config.prev.json 2>/dev/null
   mv /tmp/vless.json $D/config.json; mv /tmp/vless.link $D/link.txt; echo "$IP" > $D/server_ip; echo "$2" > $D/mode; echo "$P" > $D/proto
+  cardinal_ensure_route || true
   if [ -z "$SAVE_ONLY" ]; then
     xrestart || xray_rollback "$PREVP"
     xray_enable
@@ -965,6 +989,8 @@ upper(){ printf '%s' "$1" | tr '[:lower:]' '[:upper:]' | tr '\n' ' ' | sed 's/  
 # "recover" keeps trying to bring Xray and transparent mode back.
 RECOVER_ON_FAIL=""
 spawn_recover(){
+  [ -f "$D/cardinal.released" ] && return 0
+  [ "${CARDINAL_COORD:-0}" = 1 ] && return 0
   if [ -n "${VLESS_AU_RECOVER_CMD:-}" ]; then sh "$VLESS_AU_RECOVER_CMD"; return 0; fi
   setsid sh "$0" recover >/dev/null 2>&1 </dev/null &
 }
@@ -1035,7 +1061,9 @@ restart_init(){
   [ "$en" = 0 ] || "$INITD/$name" enable >>"$errf" 2>&1 || true
   "$INITD/$name" restart >>"$errf" 2>&1 || true
   i=0
-  while [ "$i" -lt 15 ]; do
+  _start_wait=15
+  [ "${CARDINAL_COORD:-0}" = 1 ] && _start_wait=${CARDINAL_START_WAIT:-8}
+  while [ "$i" -lt "$_start_wait" ]; do
     if pidof "$proc" >/dev/null 2>&1; then
       proc_stable "$proc" "$STABLE_SECS" && return 0
       echo "process $proc started and exited right away" >> "$errf"
@@ -1140,7 +1168,9 @@ oc_restart(){
   [ "${OCEN:-1}" = 0 ] || "$INITD/openconnect-client" enable >>"$oc_errf" 2>&1 || true
   "$INITD/openconnect-client" restart >>"$oc_errf" 2>&1 || true
   _n=0
-  while [ "$_n" -lt "${VLESS_OC_WAIT:-25}" ]; do
+  _oc_wait=${VLESS_OC_WAIT:-25}
+  [ "${CARDINAL_COORD:-0}" = 1 ] && _oc_wait=${CARDINAL_OC_WAIT:-8}
+  while [ "$_n" -lt "$_oc_wait" ]; do
     oc_up && return 0
     sleep 1; _n=$((_n+1))
   done
@@ -1436,6 +1466,7 @@ proto_switch(){
     if [ "${CARDINAL_COORD:-0}" = 1 ]; then
       # The server already stopped the previous protocol. Leave the failed target stopped.
       proto_release_active "$1" "$1"
+      cardinal_wait_released
     elif [ "$_released" = 1 ] && [ "$_was_running" = 1 ]; then
       proto_restore_active "$_prev"
     elif [ "$_released" = 1 ]; then
@@ -1445,6 +1476,86 @@ proto_switch(){
     return "$_rc"
   fi
   [ -n "$_bak" ] && rm -rf "$_bak"
+  return 0
+}
+cardinal_released_file(){ echo "$D/cardinal.released"; }
+cardinal_mark_released(){
+  _f=$(cardinal_released_file)
+  [ -f "$_f" ] && return 0
+  echo 1 > "$_f"
+}
+cardinal_clear_released(){
+  rm -f "$D/cardinal.released" /tmp/cardinal-released
+}
+cardinal_wait_gone(){ # $1 = command that succeeds while the thing is still present
+  _n=0
+  while eval "$1"; do
+    _n=$((_n+1))
+    [ "$_n" -ge "${2:-15}" ] && return 1
+    sleep 1
+  done
+  return 0
+}
+cardinal_wait_released(){
+  cardinal_wait_gone 'pidof xray >/dev/null 2>&1' 12 || { killall -9 xray >/dev/null 2>&1; sleep 1; }
+  cardinal_wait_gone 'pidof hysteria >/dev/null 2>&1' 12 || { killall -9 hysteria >/dev/null 2>&1; sleep 1; }
+  cardinal_wait_gone 'pidof naive >/dev/null 2>&1' 12 || { killall -9 naive >/dev/null 2>&1; sleep 1; }
+  cardinal_wait_gone 'pidof openconnect >/dev/null 2>&1' 12 || { killall -9 openconnect >/dev/null 2>&1; sleep 1; }
+  cardinal_wait_gone 'pidof quic-udp >/dev/null 2>&1' 12 || { killall -9 quic-udp >/dev/null 2>&1; sleep 1; }
+  cardinal_wait_gone 'ip link show wg-aurora >/dev/null 2>&1' 12 || ip link del wg-aurora >/dev/null 2>&1 || true
+  cardinal_wait_gone 'ip link show oc-aurora >/dev/null 2>&1' 12 || ip link del oc-aurora >/dev/null 2>&1 || true
+  for _t in xray aurora_hy aurora_nv aurora_wg aurora_oc; do
+    cardinal_wait_gone "nft list table inet $_t >/dev/null 2>&1" 8 || nft delete table inet "$_t" >/dev/null 2>&1 || true
+  done
+  ! pidof xray >/dev/null 2>&1 && ! pidof hysteria >/dev/null 2>&1 && ! pidof naive >/dev/null 2>&1 \
+    && ! pidof openconnect >/dev/null 2>&1 && ! pidof quic-udp >/dev/null 2>&1 \
+    && ! ip link show wg-aurora >/dev/null 2>&1 && ! ip link show oc-aurora >/dev/null 2>&1
+}
+cardinal_tunnel_dest(){
+  _port=${CARDINAL_TUNNEL_PORT:-}
+  if [ -z "$_port" ] && [ -f "${VPS_SYNC_CONF:-/etc/panel/vps-sync.conf}" ]; then
+    _port=$(sed -n 's/^CARDINAL_TUNNEL_PORT=//p' "${VPS_SYNC_CONF:-/etc/panel/vps-sync.conf}" | tr -d '"' | tail -1)
+  fi
+  [ -n "$_port" ] || _port=17892
+  _addr=${CARDINAL_INTUNNEL:-}
+  if [ -z "$_addr" ] && [ -s "$D/cardinal-intunnel" ]; then
+    _addr=$(awk 'NF>=2 { print $2; exit } NF==1 { print $1; exit }' "$D/cardinal-intunnel")
+  fi
+  [ -n "$_addr" ] || _addr="127.0.0.1:$_port"
+  case "$_addr" in
+    \[*\]:*) CARDINAL_DEST_HOST=${_addr#\[}; CARDINAL_DEST_HOST=${CARDINAL_DEST_HOST%%\]*}; CARDINAL_DEST_PORT=${_addr##*:};;
+    \[*\]) CARDINAL_DEST_HOST=${_addr#\[}; CARDINAL_DEST_HOST=${CARDINAL_DEST_HOST%\]}; CARDINAL_DEST_PORT=$_port;;
+    *:*:*) CARDINAL_DEST_HOST=$_addr; CARDINAL_DEST_PORT=$_port;;
+    *:*) CARDINAL_DEST_HOST=${_addr%:*}; CARDINAL_DEST_PORT=${_addr##*:};;
+    *) CARDINAL_DEST_HOST=$_addr; CARDINAL_DEST_PORT=$_port;;
+  esac
+  [ -n "$CARDINAL_DEST_PORT" ] || CARDINAL_DEST_PORT=$_port
+}
+cardinal_ensure_route(){
+  [ -s "$D/config.json" ] || return 0
+  command -v jq >/dev/null 2>&1 || return 0
+  cardinal_tunnel_dest
+  case "$CARDINAL_DEST_HOST" in
+    *:*|*.*.*.*) _match=$(jq -n --arg h "$CARDINAL_DEST_HOST" --arg p "$CARDINAL_DEST_PORT" '{type:"field",inboundTag:["socks"],network:"tcp",ip:[$h],port:$p,outboundTag:"proxy"}');;
+    *) _match=$(jq -n --arg h "$CARDINAL_DEST_HOST" --arg p "$CARDINAL_DEST_PORT" '{type:"field",inboundTag:["socks"],network:"tcp",domain:[$h],port:$p,outboundTag:"proxy"}');;
+  esac
+  if jq -e --argjson rule "$_match" '
+      (.routing.rules | map(select(.inboundTag==["socks"] and .outboundTag=="proxy" and .network=="tcp")) | .[0]) == $rule
+      and ((.routing.rules | map(.ip==["geoip:private"]) | index(true)) as $i
+           | (.routing.rules | map(.inboundTag==["socks"] and .outboundTag=="proxy" and .network=="tcp") | index(true)) as $j
+           | $i != null and $j != null and $j < $i)
+    ' "$D/config.json" >/dev/null 2>&1; then
+    return 0
+  fi
+  _tmp=$D/config.cardinal.json
+  jq --argjson rule "$_match" '
+    .routing.rules |= (
+      map(select((.inboundTag==["socks"] and .outboundTag=="proxy" and .network=="tcp") | not))
+      | (map(.ip==["geoip:private"]) | index(true)) as $i
+      | if $i == null then [$rule] + . else .[0:$i] + [$rule] + .[$i:] end
+    )
+  ' "$D/config.json" > "$_tmp" && mv "$_tmp" "$D/config.json" || { rm -f "$_tmp"; return 1; }
+  CARDINAL_ROUTE_CHANGED=1
   return 0
 }
 SAVE_ONLY=""
@@ -1477,15 +1588,57 @@ release)
   # Do not write tproxy.disabled and do not stop vpn-sync-client.
   $D/tproxy.sh down >/dev/null 2>&1 || true
   xstop
+  [ -x "$INITD/xray-client" ] && "$INITD/xray-client" disable >/dev/null 2>&1
   for _q in hy2 naive wg oc; do nat_stop "$_q"; done
-  touch /tmp/cardinal-released
+  [ -x "$INITD/wg-quic" ] && "$INITD/wg-quic" stop >/dev/null 2>&1
+  cardinal_wait_released || err "release did not stop every protocol"
+  cardinal_mark_released
+  echo OK
+  ;;
+cardinal-route)
+  CARDINAL_ROUTE_CHANGED=0
+  cardinal_ensure_route || err "could not install the Cardinal in-tunnel route"
+  if [ "$CARDINAL_ROUTE_CHANGED" = 1 ] && pidof xray >/dev/null 2>&1 && [ -z "$SAVE_ONLY" ]; then
+    xrestart || err "Xray did not reload the Cardinal in-tunnel route"
+  fi
   echo OK
   ;;
 cardinal-proto) case "$2" in
     vless|socks|http|hy2|naive|wg|oc)
       CARDINAL_COORD=1
-      proto_switch "$2"
-      rm -f /tmp/cardinal-released
+      export CARDINAL_COORD
+      VLESS_AU_PROBE_TRIES=${CARDINAL_PROBE_TRIES:-2}
+      VLESS_AU_PROBE_PAUSE=${CARDINAL_PROBE_PAUSE:-1}
+      XSTART_WAIT=${CARDINAL_XSTART_WAIT:-3}
+      XRESTART_MAX=${CARDINAL_XRESTART_MAX:-12}
+      XRETRY_PAUSE=1
+      STABLE_SECS=0
+      export VLESS_AU_PROBE_TRIES VLESS_AU_PROBE_PAUSE
+      _budget=${CARDINAL_PROTO_BUDGET:-30}
+      _t0=$(date +%s)
+      cardinal_ensure_route >/dev/null 2>&1 || true
+      ( proto_switch "$2" ) &
+      _pid=$!
+      while kill -0 "$_pid" 2>/dev/null; do
+        if [ $(( $(date +%s) - _t0 )) -ge "$_budget" ]; then
+          kill "$_pid" 2>/dev/null || true
+          wait "$_pid" 2>/dev/null || true
+          proto_release_active "$2" "$2"
+          cardinal_wait_released || true
+          err "cardinal-proto timed out"
+        fi
+        sleep 1
+      done
+      wait "$_pid"
+      _rc=$?
+      if [ "$_rc" = 0 ]; then
+        cardinal_ensure_route >/dev/null 2>&1 || true
+        cardinal_clear_released
+        exit 0
+      fi
+      proto_release_active "$2" "$2"
+      cardinal_wait_released || true
+      exit "$_rc"
       ;;
     *) err "cardinal-proto vless|hy2|naive|wg|oc|socks|http";;
   esac;;
@@ -1538,11 +1691,14 @@ restart-svc) do_restart_svc "$2";;
 recover)
   # Detached helper started after a failed Xray restart: keep trying until Xray
   # listens again (xrestart switches transparent mode back on), then stop.
+  [ -f "$D/cardinal.released" ] && exit 0
+  [ "${CARDINAL_COORD:-0}" = 1 ] && exit 0
   mkdir "$RECOVER_LOCK" 2>/dev/null || exit 0
   trap 'rmdir "$RECOVER_LOCK" 2>/dev/null' EXIT
   n=0
   while [ $n -lt 6 ]; do
     [ -f "$D/tproxy.disabled" ] && exit 0
+    [ -f "$D/cardinal.released" ] && exit 0
     xrestart && { au_tproxy; exit 0; }
     n=$((n+1))
   done;;

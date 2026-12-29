@@ -238,4 +238,26 @@ else
 	bad "xray restore: rc=$rc out=$out proto=$(cat "$D/proto") ip=$(cat "$D/server_ip") cfg=$(cat "$D/config.json") log=$(tr '\n' ';' < "$TMP/svc.log")"
 fi
 
+# Coordinated Cardinal activation must not restart the previous protocol.
+echo hy2 > "$D/proto"
+touch "$TMP/hy.up" "$TMP/dns-dead"
+rm -f "$TMP/xrestart.failed" "$D/cardinal.released"
+: > "$TMP/svc.log"
+rc=0
+out=$(env PATH="$TMP/bin:$PATH" VLESS_PANEL_DIR="$D" VLESS_INITD="$TMP/initd" \
+	VLESS_HYSTERIA_DIR="$TMP/hysteria" VLESS_HYSTERIA_BIN="$TMP/bin/nslookup" \
+	VLESS_AURORA_SPLIT="$ROOT/files/usr/libexec/vpn-panel/aurora-split.sh" \
+	VLESS_AU_STEER="$TMP/hooks/steer.sh" VLESS_AU_SKIP_XRAY_TEST=1 \
+	VLESS_AU_XRESTART="$TMP/hooks/xrestart-fail.sh" VLESS_AU_PROBE="$TMP/hooks/probe-ok.sh" \
+	VLESS_AU_DNSCHECK="$TMP/hooks/probe-ok.sh" VLESS_AU_NOLISTENCHECK=1 \
+	CARDINAL_PROTO_BUDGET=8 \
+	sh -c '"$0" release >/dev/null && "$0" cardinal-proto vless' "$SH" 2>"$TMP/err") || rc=$?
+if [ "$rc" != 0 ] && [ -f "$D/cardinal.released" ] \
+   && ! grep -Eqx 'hysteria-client (start|restart)' "$TMP/svc.log" \
+   && ! grep -Eqx 'xray-client (start|restart)' "$TMP/svc.log"; then
+	ok "a coordinated activation failure leaves the target stopped and keeps released state"
+else
+	bad "coord fail: rc=$rc out=$out proto=$(cat "$D/proto") released=$( [ -f "$D/cardinal.released" ] && echo yes || echo no) log=$(tr '\n' ';' < "$TMP/svc.log") err=$(cat "$TMP/err")"
+fi
+
 if [ "$fail" -eq 0 ]; then echo "All protocol switch DNS tests passed."; else echo "$fail protocol switch DNS test(s) failed." >&2; exit 1; fi
