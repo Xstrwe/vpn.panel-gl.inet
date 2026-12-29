@@ -6,13 +6,25 @@ use std::net::SocketAddr;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
-#[derive(Debug, Deserialize)]
+#[derive(Deserialize)]
 pub struct Settings {
     pub server: String,
     pub sni: String,
     pub wireguard_port: u16,
     pub local_port: u16,
     pub secret: String,
+}
+
+impl std::fmt::Debug for Settings {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Settings")
+            .field("server", &self.server)
+            .field("sni", &self.sni)
+            .field("wireguard_port", &self.wireguard_port)
+            .field("local_port", &self.local_port)
+            .field("secret", &"<redacted>")
+            .finish()
+    }
 }
 
 impl Settings {
@@ -23,8 +35,8 @@ impl Settings {
             return Err("settings file must be mode 600".into());
         }
         let text = fs::read_to_string(path).map_err(|e| format!("cannot read settings: {e}"))?;
-        let settings: Settings =
-            serde_json::from_str(&text).map_err(|_| "settings file is not valid JSON".to_string())?;
+        let settings: Settings = serde_json::from_str(&text)
+            .map_err(|_| "settings file is not valid JSON".to_string())?;
         if settings.server.parse::<SocketAddr>().is_err() {
             return Err("server must be ip:port".into());
         }
@@ -42,10 +54,7 @@ impl Settings {
     }
 
     pub fn connect_path(&self) -> String {
-        format!(
-            "/.well-known/masque/udp/127.0.0.1/{}/",
-            self.wireguard_port
-        )
+        format!("/.well-known/masque/udp/127.0.0.1/{}/", self.wireguard_port)
     }
 
     pub fn ready_path(config: &Path) -> PathBuf {

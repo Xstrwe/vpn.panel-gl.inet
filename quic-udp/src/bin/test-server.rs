@@ -40,10 +40,18 @@ async fn main() {
         fail("usage: quic-udp-test-server <settings.json> <cert.pem> <key.pem>");
     };
     let settings = Settings::load(PathBuf::from(config).as_path()).unwrap_or_else(|e| fail(&e));
-    let mut tls = ServerConfig::builder_with_protocol_versions(&[&rustls::version::TLS13])
-        .with_no_client_auth()
-        .with_single_cert(load_certs(&PathBuf::from(cert)), load_key(&PathBuf::from(key)))
-        .unwrap_or_else(|e| fail(&format!("tls: {e}")));
+    let mut tls = ServerConfig::builder_with_provider(Arc::new({
+        #[allow(deprecated)]
+        rustls::crypto::ring::default_provider()
+    }))
+    .with_protocol_versions(&[&rustls::version::TLS13])
+    .unwrap_or_else(|e| fail(&format!("tls: {e}")))
+    .with_no_client_auth()
+    .with_single_cert(
+        load_certs(&PathBuf::from(cert)),
+        load_key(&PathBuf::from(key)),
+    )
+    .unwrap_or_else(|e| fail(&format!("tls: {e}")));
     tls.alpn_protocols = vec![b"h3".to_vec()];
     let mut transport = quinn::TransportConfig::default();
     transport.initial_mtu(1452);
@@ -72,7 +80,9 @@ async fn main() {
         let settings_secret = settings.secret.clone();
         let path = settings.connect_path();
         tokio::spawn(async move {
-            let Ok(connection) = incoming.await else { return };
+            let Ok(connection) = incoming.await else {
+                return;
+            };
             if let Err(err) = serve(connection, &settings_sni, &settings_secret, &path).await {
                 eprintln!("quic-udp-test-server: {err}");
             }
@@ -129,10 +139,7 @@ async fn serve(
         || capsule != "?1"
         || auth != expect_auth
     {
-        let response = http::Response::builder()
-            .status(400)
-            .body(())
-            .unwrap();
+        let response = http::Response::builder().status(400).body(()).unwrap();
         let _ = stream.send_response(response).await;
         return Err("request format rejected".into());
     }

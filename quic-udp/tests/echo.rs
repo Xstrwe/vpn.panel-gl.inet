@@ -78,9 +78,7 @@ fn echoes_a_1312_byte_payload_through_connect_udp() {
     let (n, _) = sock.recv_from(&mut buf).expect("echo");
     assert_eq!(&buf[..n], payload.as_slice());
 
-    let _ = Command::new("kill")
-        .arg(server.id().to_string())
-        .status();
+    let _ = Command::new("kill").arg(server.id().to_string()).status();
     let _ = server.wait();
     let deadline = Instant::now() + Duration::from_secs(5);
     let status = loop {
@@ -93,7 +91,10 @@ fn echoes_a_1312_byte_payload_through_connect_udp() {
         }
         thread::sleep(Duration::from_millis(50));
     };
-    assert!(!status.success(), "client must exit nonzero when the session ends");
+    assert!(
+        !status.success(),
+        "client must exit nonzero when the session ends"
+    );
     assert!(!ready.exists(), "readiness file must be removed on exit");
 
     let stderr = client.stderr.take().map(|mut s| {

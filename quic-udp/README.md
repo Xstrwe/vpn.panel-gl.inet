@@ -62,4 +62,4 @@ The client binds `127.0.0.1:<local_port>`. It accepts datagrams only from loopba
 
 ## Test trust anchor
 
-`QUIC_UDP_TEST_ROOTS` may name a PEM file of extra roots. The host integration test uses it for its local certificate. Leave it unset in production so only the public roots are used.
+A build with the `test-roots` feature may set `QUIC_UDP_TEST_ROOTS` to a PEM file of extra roots. The host integration test uses it for its local certificate. Release builds omit that feature and use only the public roots.

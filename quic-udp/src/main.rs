@@ -1,10 +1,9 @@
 //! CONNECT-UDP client. The secret is read from the settings file and is never logged.
 
-use quic_udp::{decode_udp_datagram, encode_udp_datagram, Settings};
 use bytes::Bytes;
 use h3::ext::Protocol;
+use quic_udp::{decode_udp_datagram, encode_udp_datagram, Settings};
 use quinn::crypto::rustls::QuicClientConfig;
-use rustls::pki_types::{CertificateDer, ServerName};
 use rustls::{ClientConfig, RootCertStore};
 use std::env;
 use std::fs;
@@ -31,23 +30,26 @@ fn fail(message: &str) -> ! {
 fn tls_config() -> Result<ClientConfig, String> {
     let mut roots = RootCertStore::empty();
     roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-    // Test-only trust anchor. Production runs leave this unset and use public roots.
+    // Test builds may add a local root. Release builds use public roots only.
+    #[cfg(feature = "test-roots")]
     if let Ok(path) = env::var("QUIC_UDP_TEST_ROOTS") {
         let file = fs::File::open(&path).map_err(|e| format!("test roots: {e}"))?;
         let mut reader = std::io::BufReader::new(file);
         for cert in rustls_pemfile::certs(&mut reader) {
             let cert = cert.map_err(|e| format!("test roots: {e}"))?;
-            roots
-                .add(CertificateDer::from(cert))
-                .map_err(|e| format!("test roots: {e}"))?;
+            roots.add(cert).map_err(|e| format!("test roots: {e}"))?;
         }
     }
-    let mut tls = ClientConfig::builder_with_protocol_versions(&[&rustls::version::TLS13])
-        .with_root_certificates(roots)
-        .with_no_client_auth();
+    let mut tls = ClientConfig::builder_with_provider(Arc::new({
+        #[allow(deprecated)]
+        rustls::crypto::ring::default_provider()
+    }))
+    .with_protocol_versions(&[&rustls::version::TLS13])
+    .map_err(|e| format!("tls: {e}"))?
+    .with_root_certificates(roots)
+    .with_no_client_auth();
     tls.alpn_protocols = vec![b"h3".to_vec()];
     tls.enable_early_data = false;
-    let _ = ServerName::try_from("localhost");
     Ok(tls)
 }
 
@@ -82,13 +84,15 @@ async fn run(config_path: PathBuf) -> Result<(), String> {
     let mut client_config = quinn::ClientConfig::new(Arc::new(quic));
     client_config.transport_config(Arc::new(transport()));
 
-    let mut endpoint =
-        quinn::Endpoint::client(SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0))).map_err(|e| e.to_string())?;
+    let mut endpoint = quinn::Endpoint::client(SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0)))
+        .map_err(|e| e.to_string())?;
     endpoint.set_default_client_config(client_config);
-    let connection = endpoint
+    let connecting = endpoint
         .connect(settings.server_addr(), &settings.sni)
-        .map_err(|e| format!("connect: {e}"))?
+        .map_err(|e| format!("connect: {e}"))?;
+    let connection = tokio::time::timeout(Duration::from_secs(10), connecting)
         .await
+        .map_err(|_| "quic handshake timed out".to_string())?
         .map_err(|e| format!("quic handshake: {e}"))?;
 
     let quic_conn = connection.clone();
@@ -114,45 +118,63 @@ async fn run(config_path: PathBuf) -> Result<(), String> {
         .header("authorization", format!("Bearer {}", settings.secret))
         .body(())
         .map_err(|e| format!("request: {e}"))?;
-    request.extensions_mut().insert(
-        Protocol::from_str("connect-udp").map_err(|_| "connect-udp protocol".to_string())?,
-    );
+    request
+        .extensions_mut()
+        .insert(Protocol::from_str("connect-udp").map_err(|_| "connect-udp protocol".to_string())?);
 
-    let mut stream = sender
-        .send_request(request)
+    let mut stream = tokio::time::timeout(Duration::from_secs(10), sender.send_request(request))
         .await
+        .map_err(|_| "connect-udp request timed out".to_string())?
         .map_err(|e| format!("connect-udp request: {e}"))?;
-    let response = stream
-        .recv_response()
+    let response = tokio::time::timeout(Duration::from_secs(10), stream.recv_response())
         .await
+        .map_err(|_| "connect-udp response timed out".to_string())?
         .map_err(|e| format!("connect-udp response: {e}"))?;
     if response.status() != http::StatusCode::OK {
         return Err(format!("connect-udp status {}", response.status().as_u16()));
     }
     let stream_id = stream.id().into_inner();
 
-    fs::write(&ready, b"ready\n").map_err(|e| format!("readiness file: {e}"))?;
-    let _ready = ReadyGuard(ready);
-
     let local = SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, settings.local_port));
     let udp = UdpSocket::bind(local)
         .await
         .map_err(|e| format!("local udp: {e}"))?;
+
+    fs::write(&ready, b"ready\n").map_err(|e| format!("readiness file: {e}"))?;
+    let _ready = ReadyGuard(ready);
+
     let mut latest: Option<SocketAddr> = None;
     let mut buf = vec![0u8; 65535];
+    let mut interrupt = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())
+        .map_err(|e| format!("signal: {e}"))?;
+    let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+        .map_err(|e| format!("signal: {e}"))?;
 
     loop {
         tokio::select! {
-            biased;
+            _ = interrupt.recv() => {
+                quic_conn.close(0u32.into(), b"stop");
+                driver_task.abort();
+                return Ok(());
+            }
+            _ = terminate.recv() => {
+                quic_conn.close(0u32.into(), b"stop");
+                driver_task.abort();
+                return Ok(());
+            }
             closed = quic_conn.closed() => {
                 let _ = closed;
                 driver_task.abort();
                 return Err("quic connection ended".into());
             }
             ended = stream.recv_data() => {
-                let _ = ended;
-                driver_task.abort();
-                return Err("connect-udp stream ended".into());
+                match ended {
+                    Ok(Some(_)) => {}
+                    Ok(None) | Err(_) => {
+                        driver_task.abort();
+                        return Err("connect-udp stream ended".into());
+                    }
+                }
             }
             incoming = quic_conn.read_datagram() => {
                 let datagram = incoming.map_err(|_| "quic connection ended".to_string())?;

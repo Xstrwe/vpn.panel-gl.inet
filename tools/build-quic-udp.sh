@@ -9,7 +9,7 @@ if ! command -v cargo >/dev/null 2>&1; then
 	exit 1
 fi
 
-( cd "$ROOT/quic-udp" && cargo build --release --offline 2>/dev/null || cargo build --release )
+( cd "$ROOT/quic-udp" && cargo build --release --bin quic-udp --offline 2>/dev/null || cargo build --release --bin quic-udp )
 
 if command -v zig >/dev/null 2>&1; then
 	ZIG=$(command -v zig)
