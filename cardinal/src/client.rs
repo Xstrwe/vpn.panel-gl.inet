@@ -561,7 +561,7 @@ fn handle_propose(cfg: &Config, sess: &mut Session, p: &ProposeMsg) -> io::Resul
     Ok(())
 }
 
-fn handle_commit(cfg: &Config, sess: &Session, c: &CommitMsg) -> io::Result<()> {
+fn handle_commit(cfg: &Config, sess: &Session, c: &CommitMsg) -> io::Result<bool> {
     let wait = if c.wait_seconds == 0 { 60 } else { c.wait_seconds };
     write_status(
         cfg,
@@ -578,14 +578,14 @@ fn handle_commit(cfg: &Config, sess: &Session, c: &CommitMsg) -> io::Result<()> 
     // Wait exactly wait_seconds while the server stops the old protocol
     // and starts the new one. Do not switch the router before that.
     thread::sleep(Duration::from_secs(wait as u64));
-    activate_committed(cfg, sess, c, wait);
-    Ok(())
+    Ok(activate_committed(cfg, sess, c, wait))
 }
 
-// Switch to a protocol the server has already committed. Used by CommitSwitch
-// and by a reconnect that finds the router on a different committed protocol.
-fn activate_committed(cfg: &Config, sess: &Session, c: &CommitMsg, wait: u16) {
-    if !vpn_on(cfg) {
+// Switch to the protocol Cardinal committed. Used by CommitSwitch and by
+// recovery from State. Returns true only when activation was actually tried.
+// A dead local service is not the user turning the VPN off.
+fn activate_committed(cfg: &Config, sess: &Session, c: &CommitMsg, wait: u16) -> bool {
+    if user_vpn_off(cfg) {
         write_status(
             cfg,
             false,
@@ -598,10 +598,10 @@ fn activate_committed(cfg: &Config, sess: &Session, c: &CommitMsg, wait: u16) {
             wait,
             sess.via,
         );
-        return;
+        return false;
     }
     let Some(local) = local_proto(&c.next_protocol) else {
-        return;
+        return false;
     };
     let mut ok = false;
     for _ in 0..3 {
@@ -647,6 +647,7 @@ fn activate_committed(cfg: &Config, sess: &Session, c: &CommitMsg, wait: u16) {
         // write_status preserves previous ip_blocked; force true after.
         set_blocked(cfg, true);
     }
+    true
 }
 
 fn switch_pending(phase: &str) -> bool {
@@ -744,75 +745,10 @@ fn reconcile_committed(
     } else {
         commit.wait_seconds
     };
-    activate_recovery(cfg, sess, &commit, wait);
-    // One activation cycle for this epoch, protocol and activate time. A failed
-    // cycle must not run again until the server reports a different switch.
-    *attempted = Some(key);
-}
-
-// Same activation as CommitSwitch, but a dead local service is not treated as
-// the user turning the VPN off.
-fn activate_recovery(cfg: &Config, sess: &Session, c: &CommitMsg, wait: u16) {
-    if user_vpn_off(cfg) {
-        write_status(
-            cfg,
-            false,
-            "VPN is off",
-            &remote_proto(st_get(&vpn_status(cfg), "proto")),
-            &c.next_protocol,
-            Some(c.epoch),
-            "switched",
-            &c.next_protocol,
-            wait,
-            sess.via,
-        );
-        return;
-    }
-    let Some(local) = local_proto(&c.next_protocol) else {
-        return;
-    };
-    let mut ok = false;
-    for _ in 0..3 {
-        if switch_proto(cfg, local) && health_ok(cfg) {
-            ok = true;
-            break;
-        }
-        thread::sleep(Duration::from_secs(
-            std::env::var("VPS_SYNC_ATTEMPT_PAUSE")
-                .ok()
-                .and_then(|v| v.parse().ok())
-                .unwrap_or(1),
-        ));
-    }
-    if ok {
-        set_blocked(cfg, false);
-        write_status(
-            cfg,
-            true,
-            "",
-            &c.next_protocol,
-            &c.next_protocol,
-            Some(c.epoch),
-            "switched",
-            "",
-            wait,
-            sess.via,
-        );
-    } else {
-        set_blocked(cfg, true);
-        write_status(
-            cfg,
-            false,
-            "no protocol passed health after 3 attempts",
-            &remote_proto(st_get(&vpn_status(cfg), "proto")),
-            &c.next_protocol,
-            Some(c.epoch),
-            "switched",
-            &c.next_protocol,
-            wait,
-            sess.via,
-        );
-        set_blocked(cfg, true);
+    // Record the attempt only after activation was actually tried. A user-off
+    // VPN or an unsupported protocol must not suppress a later recovery.
+    if activate_committed(cfg, sess, &commit, wait) {
+        *attempted = Some(key);
     }
 }
 
@@ -893,12 +829,15 @@ fn session_loop(
                 }
             }
             Ok(Message::Commit(c)) => {
-                handle_commit(cfg, &sess, &c)?;
-                *attempted = Some(Attempt {
-                    epoch: c.epoch,
-                    active_protocol: c.next_protocol.clone(),
-                    activate_at_ms: c.activate_at_ms,
-                });
+                // The wait can outlive the old service. Mark the commit only
+                // when the shared activation path actually tried the switch.
+                if handle_commit(cfg, &sess, &c)? {
+                    *attempted = Some(Attempt {
+                        epoch: c.epoch,
+                        active_protocol: c.next_protocol.clone(),
+                        activate_at_ms: c.activate_at_ms,
+                    });
+                }
                 // Tunnel may drop while the server switches protocols.
                 return Ok(last);
             }

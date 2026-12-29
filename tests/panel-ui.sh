@@ -1078,6 +1078,17 @@ if [ "$o" = OK ] && [ "$(cat "$D/proto")" = vless ] && [ -s "$D/xrestart.log" ] 
 else
 	bad "back to vless ($o | $(tr '\n' ';' < "$TMP/ni.log" 2>/dev/null))"
 fi
+# Dead OpenConnect, user did not turn the VPN off: VLESS must start Xray and steering.
+nreset; echo oc > "$D/proto"; : > "$TMP/pidof.state"; rm -f "$D/tproxy.disabled" "$D/tproxy.log"
+printf 'vless://11111111-2222-3333-4444-555555555555@192.0.2.10:443?security=none&type=tcp#t\n' > "$D/link.txt"
+o=$(nenv "$SH" proto vless 2>&1 || true)
+if [ "$o" = OK ] && [ "$(cat "$D/proto")" = vless ] && [ -s "$D/xrestart.log" ] \
+   && grep -qx 'up' "$D/tproxy.log" && ! grep -q 'down' "$D/tproxy.log"; then
+	ok "switching to VLESS from a dead OpenConnect service starts Xray and its steering"
+else
+	bad "vless from dead oc ($o | xrestart=$(cat "$D/xrestart.log" 2>/dev/null) | tproxy=$(tr '\n' ' ' < "$D/tproxy.log" 2>/dev/null))"
+fi
+cp "$TMP/config.keep" "$D/config.json"; echo vless > "$D/proto"; rm -f "$TMP/wgup.state"
 cp "$TMP/config.keep" "$D/config.json"; echo vless > "$D/proto"; rm -f "$TMP/wgup.state"
 # xray-client init: Xray started by hand while another protocol is active must not steer traffic.
 mkdir -p "$TMP/xi/etc"

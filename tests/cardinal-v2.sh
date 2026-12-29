@@ -248,6 +248,87 @@ else
 	bad "wg store: $(cat "$WGDIR/wg.json" 2>/dev/null)"
 fi
 
+# --- commit wait: the old service dies, the committed protocol is still activated ---
+echo oc > "$D/proto"
+echo 1 > "$D/active_up"
+: > "$TMP/vpn.log"
+cat > "$TMP/vpn.sh" <<EOF
+#!/bin/sh
+D="$D"
+log="$TMP/vpn.log"
+echo "\$*" >> "\$log"
+proto=\$(cat "\$D/proto" 2>/dev/null || echo oc)
+up=\$(cat "\$D/active_up" 2>/dev/null || echo 1)
+case "\$1" in
+  status)
+    echo inst_xray=1
+    echo inst_hysteria=1
+    echo inst_openconnect=1
+    echo oc_conf=1
+    echo active_up=\$up
+    echo proto=\$proto
+    ;;
+  health) echo ok ;;
+  proto)
+    echo "\$2" > "\$D/proto"
+    echo 1 > "\$D/active_up"
+    echo switched "\$2" >> "\$log"
+    ;;
+esac
+EOF
+chmod 755 "$TMP/vpn.sh"
+CARDINAL_MOCK_BIND=127.0.0.1:$PORT CARDINAL_MOCK_TOKEN=$TOKEN CARDINAL_MOCK_ACTIVE=openconnect \
+CARDINAL_MOCK_NEXT=hysteria2 CARDINAL_MOCK_EPOCH=15 CARDINAL_MOCK_WAIT=2 \
+CARDINAL_MOCK_SOCKS=127.0.0.1:$SOCKS \
+	"$BIN" mock-server >"$TMP/mock-die.log" 2>&1 &
+MOCK_PID=$!
+sleep 0.3
+"$BIN" poll >"$TMP/poll-die.log" 2>&1 &
+POLL_PID=$!
+sleep 1
+echo 0 > "$D/active_up"
+wait "$POLL_PID" || true
+if [ "$(cat "$D/proto")" = hy2 ] && grep -q '^proto hy2' "$TMP/vpn.log" \
+   && ! grep -q 'VPN is off' "$STATUS" \
+   && ! grep -q 'no protocol passed health after 3 attempts' "$STATUS"; then
+	ok "a commit still switches after the old service dies during the wait"
+else
+	bad "commit after death: proto=$(cat "$D/proto") up=$(cat "$D/active_up") log=$(tr '\n' ';' < "$TMP/vpn.log") st=$(cat "$STATUS" 2>/dev/null)"
+fi
+kill "$MOCK_PID" 2>/dev/null || true
+MOCK_PID=
+echo 1 > "$D/active_up"
+cat > "$TMP/vpn.sh" <<EOF
+#!/bin/sh
+D="$D"
+log="$TMP/vpn.log"
+echo "\$*" >> "\$log"
+proto=\$(cat "\$D/proto" 2>/dev/null || echo naive)
+case "\$1" in
+  status)
+    echo running=1
+    echo hysteria=0
+    echo naive=1
+    echo openconnect=0
+    echo inst_xray=1
+    echo inst_hysteria=1
+    echo inst_naive=1
+    echo inst_openconnect=1
+    echo inst_wireguard=1
+    echo oc_conf=1
+    echo wg_conf=1
+    echo active_up=1
+    echo proto=\$proto
+    ;;
+  health) echo ok ;;
+  proto)
+    echo "\$2" > "\$D/proto"
+    echo switched "\$2" >> "\$log"
+    ;;
+esac
+EOF
+chmod 755 "$TMP/vpn.sh"
+
 # --- a silent established session is detected and the daemon reconnects ---
 kill "$MOCK_PID" 2>/dev/null || true
 MOCK_PID=
