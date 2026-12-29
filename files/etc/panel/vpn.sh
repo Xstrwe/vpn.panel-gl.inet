@@ -375,6 +375,7 @@ native_switch(){
     err "$reason; the previous setup was restored"
   fi
   rm -rf "$B"
+  [ -n "$SAVE_ONLY" ] || cardinal_clear_released
   echo OK
 }
 # "mode ru|all" of a native protocol lives in its own split.conf; only that file and that service's steering change.
@@ -446,9 +447,10 @@ gen(){ # $1 linkfile $2 mode $3 proto   (Xray family only: vless, socks, http)
       xray_enable
       au_tproxy
     fi
-    stop_others "$P"
-    echo OK
-    return 0
+  stop_others "$P"
+  [ -n "$SAVE_ONLY" ] || cardinal_clear_released
+  echo OK
+  return 0
   fi
   L=$(cat "$1" | tr -d '\r\n ')
   case "$L" in vless://*) ;; *) err "The link must start with vless://";; esac
@@ -473,6 +475,7 @@ gen(){ # $1 linkfile $2 mode $3 proto   (Xray family only: vless, socks, http)
     au_tproxy
   fi
   stop_others "$P"
+  [ -n "$SAVE_ONLY" ] || cardinal_clear_released
   echo OK
 }
 store_vless(){
@@ -1465,8 +1468,7 @@ proto_switch(){
     PROTO=$_prev
     if [ "${CARDINAL_COORD:-0}" = 1 ]; then
       # The server already stopped the previous protocol. Leave the failed target stopped.
-      proto_release_active "$1" "$1"
-      cardinal_wait_released
+      cardinal_stop_target "$1"
     elif [ "$_released" = 1 ] && [ "$_was_running" = 1 ]; then
       proto_restore_active "$_prev"
     elif [ "$_released" = 1 ]; then
@@ -1476,6 +1478,7 @@ proto_switch(){
     return "$_rc"
   fi
   [ -n "$_bak" ] && rm -rf "$_bak"
+  [ "${CARDINAL_COORD:-0}" = 1 ] || cardinal_clear_released
   return 0
 }
 cardinal_released_file(){ echo "$D/cardinal.released"; }
@@ -1497,19 +1500,34 @@ cardinal_wait_gone(){ # $1 = command that succeeds while the thing is still pres
   return 0
 }
 cardinal_wait_released(){
-  cardinal_wait_gone 'pidof xray >/dev/null 2>&1' 12 || { killall -9 xray >/dev/null 2>&1; sleep 1; }
-  cardinal_wait_gone 'pidof hysteria >/dev/null 2>&1' 12 || { killall -9 hysteria >/dev/null 2>&1; sleep 1; }
-  cardinal_wait_gone 'pidof naive >/dev/null 2>&1' 12 || { killall -9 naive >/dev/null 2>&1; sleep 1; }
-  cardinal_wait_gone 'pidof openconnect >/dev/null 2>&1' 12 || { killall -9 openconnect >/dev/null 2>&1; sleep 1; }
-  cardinal_wait_gone 'pidof quic-udp >/dev/null 2>&1' 12 || { killall -9 quic-udp >/dev/null 2>&1; sleep 1; }
-  cardinal_wait_gone 'ip link show wg-aurora >/dev/null 2>&1' 12 || ip link del wg-aurora >/dev/null 2>&1 || true
-  cardinal_wait_gone 'ip link show oc-aurora >/dev/null 2>&1' 12 || ip link del oc-aurora >/dev/null 2>&1 || true
+  _rel_end=$(( $(date +%s) + ${CARDINAL_RELEASE_WAIT:-18} ))
+  _left(){ _n=$(( _rel_end - $(date +%s) )); [ "$_n" -gt 0 ] && echo "$_n" || echo 1; }
+  cardinal_wait_gone 'pidof xray >/dev/null 2>&1' "$(_left)" || { killall -9 xray >/dev/null 2>&1; sleep 1; }
+  cardinal_wait_gone 'pidof hysteria >/dev/null 2>&1' "$(_left)" || { killall -9 hysteria >/dev/null 2>&1; sleep 1; }
+  cardinal_wait_gone 'pidof naive >/dev/null 2>&1' "$(_left)" || { killall -9 naive >/dev/null 2>&1; sleep 1; }
+  cardinal_wait_gone 'pidof openconnect >/dev/null 2>&1' "$(_left)" || { killall -9 openconnect >/dev/null 2>&1; sleep 1; }
+  cardinal_wait_gone 'pidof quic-udp >/dev/null 2>&1' "$(_left)" || { killall -9 quic-udp >/dev/null 2>&1; sleep 1; }
+  cardinal_wait_gone 'ip link show wg-aurora >/dev/null 2>&1' "$(_left)" || ip link del wg-aurora >/dev/null 2>&1 || true
+  cardinal_wait_gone 'ip link show oc-aurora >/dev/null 2>&1' "$(_left)" || ip link del oc-aurora >/dev/null 2>&1 || true
   for _t in xray aurora_hy aurora_nv aurora_wg aurora_oc; do
-    cardinal_wait_gone "nft list table inet $_t >/dev/null 2>&1" 8 || nft delete table inet "$_t" >/dev/null 2>&1 || true
+    cardinal_wait_gone "nft list table inet $_t >/dev/null 2>&1" "$(_left)" || nft delete table inet "$_t" >/dev/null 2>&1 || true
   done
   ! pidof xray >/dev/null 2>&1 && ! pidof hysteria >/dev/null 2>&1 && ! pidof naive >/dev/null 2>&1 \
     && ! pidof openconnect >/dev/null 2>&1 && ! pidof quic-udp >/dev/null 2>&1 \
     && ! ip link show wg-aurora >/dev/null 2>&1 && ! ip link show oc-aurora >/dev/null 2>&1
+}
+cardinal_stop_target(){ # $1 protocol; stop it and disable its init script
+  case "$1" in
+    vless|socks|http) xray_stop;;
+    hy2|naive|wg|oc) nat_stop "$1";;
+  esac
+  proto_release_active "$1" "$1"
+  cardinal_wait_released || true
+}
+cardinal_kill_group(){ # $1 process-group leader
+  kill -TERM -"$1" 2>/dev/null || kill -TERM "$1" 2>/dev/null || true
+  sleep 1
+  kill -KILL -"$1" 2>/dev/null || kill -KILL "$1" 2>/dev/null || true
 }
 cardinal_tunnel_dest(){
   _port=${CARDINAL_TUNNEL_PORT:-}
@@ -1519,7 +1537,7 @@ cardinal_tunnel_dest(){
   [ -n "$_port" ] || _port=17892
   _addr=${CARDINAL_INTUNNEL:-}
   if [ -z "$_addr" ] && [ -s "$D/cardinal-intunnel" ]; then
-    _addr=$(awk 'NF>=2 { print $2; exit } NF==1 { print $1; exit }' "$D/cardinal-intunnel")
+    _addr=$(awk '$1=="vless" || $1=="socks" || $1=="http" { print $2; exit }' "$D/cardinal-intunnel")
   fi
   [ -n "$_addr" ] || _addr="127.0.0.1:$_port"
   case "$_addr" in
@@ -1548,13 +1566,14 @@ cardinal_ensure_route(){
     return 0
   fi
   _tmp=$D/config.cardinal.json
+  _mode=$(stat -c %a "$D/config.json" 2>/dev/null || echo 600)
   jq --argjson rule "$_match" '
     .routing.rules |= (
       map(select((.inboundTag==["socks"] and .outboundTag=="proxy" and .network=="tcp") | not))
       | (map(.ip==["geoip:private"]) | index(true)) as $i
       | if $i == null then [$rule] + . else .[0:$i] + [$rule] + .[$i:] end
     )
-  ' "$D/config.json" > "$_tmp" && mv "$_tmp" "$D/config.json" || { rm -f "$_tmp"; return 1; }
+  ' "$D/config.json" > "$_tmp" && mv "$_tmp" "$D/config.json" && chmod "$_mode" "$D/config.json" || { rm -f "$_tmp"; return 1; }
   CARDINAL_ROUTE_CHANGED=1
   return 0
 }
@@ -1591,7 +1610,10 @@ release)
   [ -x "$INITD/xray-client" ] && "$INITD/xray-client" disable >/dev/null 2>&1
   for _q in hy2 naive wg oc; do nat_stop "$_q"; done
   [ -x "$INITD/wg-quic" ] && "$INITD/wg-quic" stop >/dev/null 2>&1
-  cardinal_wait_released || err "release did not stop every protocol"
+  if ! cardinal_wait_released; then
+    cardinal_mark_released
+    err "release did not stop every protocol"
+  fi
   cardinal_mark_released
   echo OK
   ;;
@@ -1603,6 +1625,7 @@ cardinal-route)
   fi
   echo OK
   ;;
+cardinal-activate) CARDINAL_COORD=1; export CARDINAL_COORD; proto_switch "$2";;
 cardinal-proto) case "$2" in
     vless|socks|http|hy2|naive|wg|oc)
       CARDINAL_COORD=1
@@ -1617,14 +1640,13 @@ cardinal-proto) case "$2" in
       _budget=${CARDINAL_PROTO_BUDGET:-30}
       _t0=$(date +%s)
       cardinal_ensure_route >/dev/null 2>&1 || true
-      ( proto_switch "$2" ) &
+      setsid "$0" cardinal-activate "$2" &
       _pid=$!
       while kill -0 "$_pid" 2>/dev/null; do
         if [ $(( $(date +%s) - _t0 )) -ge "$_budget" ]; then
-          kill "$_pid" 2>/dev/null || true
+          cardinal_kill_group "$_pid"
           wait "$_pid" 2>/dev/null || true
-          proto_release_active "$2" "$2"
-          cardinal_wait_released || true
+          cardinal_stop_target "$2"
           err "cardinal-proto timed out"
         fi
         sleep 1
@@ -1636,8 +1658,7 @@ cardinal-proto) case "$2" in
         cardinal_clear_released
         exit 0
       fi
-      proto_release_active "$2" "$2"
-      cardinal_wait_released || true
+      cardinal_stop_target "$2"
       exit "$_rc"
       ;;
     *) err "cardinal-proto vless|hy2|naive|wg|oc|socks|http";;
@@ -1661,6 +1682,7 @@ on) rm -f $D/tproxy.disabled
     xray_enable
     if pidof xray >/dev/null && xports_up; then au_tproxy; else xrestart || err "Xray did not start"; fi
   fi
+  cardinal_clear_released
   echo OK;;
 off) touch $D/tproxy.disabled
   if is_native "$PROTO"; then

@@ -29,6 +29,7 @@ HYD=$TMP/etc/hysteria
 OCD=$TMP/etc/openconnect
 mkdir -p "$D" "$NAD" "$HYD" "$OCD"
 echo naive > "$D/proto"
+rm -f "$D/cardinal.released"
 echo '{}' > "$D/config.json"
 printf 'vless://00000000-0000-0000-0000-000000000000@192.0.2.10:443\n' > "$D/link.txt"
 echo 'server: hy.example' > "$HYD/client.yaml"
@@ -62,6 +63,7 @@ case "\$1" in
   release) echo release >> "\$log" ;;
   cardinal-proto)
     echo "\$2" > "\$D/proto"
+    rm -f "\$D/cardinal.released"
     echo switched "\$2" >> "\$log"
     ;;
   proto)
@@ -139,7 +141,12 @@ PY
 	i=$((i+1)); sleep 0.1
 done
 
+"$BIN" daemon >"$TMP/daemon-peek.log" 2>&1 &
+DAEMON_PID=$!
+sleep 0.4
 "$BIN" peek >/dev/null 2>&1
+kill "$DAEMON_PID" 2>/dev/null || true
+wait "$DAEMON_PID" 2>/dev/null || true
 if [ "$(sed -n 's/.*"epoch":\([0-9]*\).*/\1/p' "$STATUS")" = 4 ] \
    && grep -q '"remote_protocol":"naive"' "$STATUS" \
    && grep -q '"via":"tunnel"' "$STATUS" \
@@ -156,6 +163,7 @@ sleep 0.2
 # --- ProposeSwitch ACK, CommitSwitch waits, then local switch ---
 : > "$TMP/vpn.log"
 echo naive > "$D/proto"
+rm -f "$D/cardinal.released"
 CARDINAL_MOCK_BIND=127.0.0.1:$PORT CARDINAL_MOCK_TOKEN=$TOKEN CARDINAL_MOCK_ACTIVE=naive \
 CARDINAL_MOCK_NEXT=vless CARDINAL_MOCK_EPOCH=5 CARDINAL_MOCK_WAIT=2 \
 CARDINAL_MOCK_SOCKS=127.0.0.1:$SOCKS \
@@ -195,6 +203,7 @@ MOCK_PID=
 
 # --- TLS 1.3 fallback when the tunnel is down ---
 echo naive > "$D/proto"
+rm -f "$D/cardinal.released"
 rm -f "$D/tproxy.disabled"
 CARDINAL_MOCK_TLS=1 CARDINAL_MOCK_CERT="$TMP/cert.pem" CARDINAL_MOCK_KEY="$TMP/key.pem" \
 CARDINAL_MOCK_BIND=127.0.0.1:$FALL CARDINAL_MOCK_TOKEN=$TOKEN CARDINAL_MOCK_ACTIVE=vless \
@@ -202,13 +211,27 @@ CARDINAL_MOCK_EPOCH=6 \
 	"$BIN" mock-server >"$TMP/tls.log" 2>&1 &
 TLS_PID=$!
 sleep 0.3
+"$BIN" daemon >"$TMP/daemon-fall.log" 2>&1 &
+DAEMON_PID=$!
+sleep 0.4
 "$BIN" peek >/dev/null 2>&1
+kill "$DAEMON_PID" 2>/dev/null || true
+wait "$DAEMON_PID" 2>/dev/null || true
 if grep -q '"via":"fallback"' "$STATUS" \
    && grep -q '"epoch":6' "$STATUS" \
    && grep -q '"remote_protocol":"vless"' "$STATUS"; then
 	ok "TLS 1.3 fallback on the configured port fetches Cardinal state when the tunnel is down"
 else
 	bad "fallback peek: $(cat "$STATUS" 2>/dev/null) tls=$(cat "$TMP/tls.log")"
+fi
+
+# peek must not open a session when the daemon process is not running.
+: > "$STATUS"
+"$BIN" peek >/dev/null 2>&1
+if [ ! -s "$STATUS" ]; then
+	ok "peek does not fetch Cardinal state when the daemon is not running"
+else
+	bad "peek without daemon wrote $(cat "$STATUS")"
 fi
 
 # User-off and a disabled daemon must not open a Cardinal session.
@@ -244,6 +267,7 @@ kill "$TLS_PID" 2>/dev/null || true
 TLS_PID=
 : > "$TMP/vpn.log"
 echo naive > "$D/proto"
+rm -f "$D/cardinal.released"
 rm -f "$D/tproxy.disabled"
 CARDINAL_MOCK_BIND=127.0.0.1:$PORT CARDINAL_MOCK_TOKEN=$TOKEN CARDINAL_MOCK_ACTIVE=naive \
 CARDINAL_MOCK_NEXT=wireguard CARDINAL_MOCK_EPOCH=7 CARDINAL_MOCK_WAIT=1 \
@@ -306,6 +330,7 @@ fi
 
 # --- commit wait: the old service dies, the committed protocol is still activated ---
 echo oc > "$D/proto"
+rm -f "$D/cardinal.released"
 echo 1 > "$D/active_up"
 : > "$TMP/vpn.log"
 cat > "$TMP/vpn.sh" <<EOF
@@ -329,6 +354,7 @@ case "\$1" in
   cardinal-proto)
     echo "\$2" > "\$D/proto"
     echo 1 > "\$D/active_up"
+    rm -f "\$D/cardinal.released"
     echo switched "\$2" >> "\$log"
     ;;
   proto)
@@ -402,6 +428,7 @@ case "\$1" in
   release) echo release >> "\$log" ;;
   cardinal-proto)
     echo "\$2" > "\$D/proto"
+    rm -f "\$D/cardinal.released"
     echo switched "\$2" >> "\$log"
     ;;
   proto)
@@ -416,6 +443,7 @@ chmod 755 "$TMP/vpn.sh"
 kill "$MOCK_PID" 2>/dev/null || true
 MOCK_PID=
 echo vless > "$D/proto"
+rm -f "$D/cardinal.released"
 rm -f "$D/tproxy.disabled"
 : > "$STATUS"
 CARDINAL_MOCK_HOLD=1 CARDINAL_MOCK_BIND=127.0.0.1:$PORT CARDINAL_MOCK_TOKEN=$TOKEN \
@@ -448,6 +476,7 @@ sleep 0.3
 
 # --- reconnect follows the server's committed protocol, not a pending proposal ---
 echo vless > "$D/proto"
+rm -f "$D/cardinal.released"
 : > "$TMP/vpn.log"
 CARDINAL_MOCK_BIND=127.0.0.1:$PORT CARDINAL_MOCK_TOKEN=$TOKEN CARDINAL_MOCK_ACTIVE=hysteria2 \
 CARDINAL_MOCK_EPOCH=6 CARDINAL_MOCK_SOCKS=127.0.0.1:$SOCKS \
@@ -472,6 +501,7 @@ kill "$MOCK_PID" 2>/dev/null || true
 MOCK_PID=
 
 echo vless > "$D/proto"
+rm -f "$D/cardinal.released"
 : > "$TMP/vpn.log"
 CARDINAL_MOCK_NO_COMMIT=1 CARDINAL_MOCK_BIND=127.0.0.1:$PORT CARDINAL_MOCK_TOKEN=$TOKEN \
 CARDINAL_MOCK_ACTIVE=vless CARDINAL_MOCK_NEXT=hysteria2 CARDINAL_MOCK_EPOCH=7 CARDINAL_MOCK_WAIT=1 \
@@ -493,6 +523,7 @@ kill "$MOCK_PID" 2>/dev/null || true
 MOCK_PID=
 
 echo vless > "$D/proto"
+rm -f "$D/cardinal.released"
 touch "$D/tproxy.disabled"
 : > "$TMP/vpn.log"
 CARDINAL_MOCK_TLS=1 CARDINAL_MOCK_CERT="$TMP/cert.pem" CARDINAL_MOCK_KEY="$TMP/key.pem" \
@@ -517,6 +548,7 @@ rm -f "$D/tproxy.disabled"
 
 # --- a failed activation is not retried forever ---
 echo vless > "$D/proto"
+rm -f "$D/cardinal.released"
 : > "$TMP/vpn.log"
 cat > "$TMP/vpn.sh" <<EOF
 #!/bin/sh
@@ -577,6 +609,7 @@ case "\$1" in
   release) echo release >> "\$log" ;;
   cardinal-proto)
     echo "\$2" > "\$D/proto"
+    rm -f "\$D/cardinal.released"
     echo switched "\$2" >> "\$log"
     ;;
   proto)
@@ -590,6 +623,7 @@ echo 1 > "$D/active_up"
 
 # --- phase switched still waits until activate_at_ms ---
 echo vless > "$D/proto"
+rm -f "$D/cardinal.released"
 : > "$TMP/vpn.log"
 act=$(python3 - <<'PY'
 import time
@@ -625,6 +659,7 @@ sleep 0.3
 
 # --- a reused epoch with a different protocol is not suppressed ---
 echo vless > "$D/proto"
+rm -f "$D/cardinal.released"
 : > "$TMP/vpn.log"
 cat > "$TMP/vpn-fail.sh" <<EOF
 #!/bin/sh
@@ -676,6 +711,7 @@ MOCK_PID=
 
 # --- unsupported protocol or missing local proto is not an activation failure ---
 echo vless > "$D/proto"
+rm -f "$D/cardinal.released"
 : > "$TMP/vpn.log"
 rm -f "$STATUS"
 CARDINAL_MOCK_BIND=127.0.0.1:$PORT CARDINAL_MOCK_TOKEN=$TOKEN CARDINAL_MOCK_ACTIVE=not-a-protocol \
@@ -721,6 +757,7 @@ MOCK_PID=
 
 # --- dead service recovers when the user did not turn the VPN off ---
 echo vless > "$D/proto"
+rm -f "$D/cardinal.released"
 echo 0 > "$D/active_up"
 rm -f "$D/tproxy.disabled"
 : > "$TMP/vpn.log"
@@ -750,6 +787,7 @@ echo 1 > "$D/active_up"
 
 # --- repeated drops after State reconnect without climbing to the 30s backoff ---
 echo vless > "$D/proto"
+rm -f "$D/cardinal.released"
 : > "$TMP/mock-drop.log"
 CARDINAL_MOCK_DROP=1 CARDINAL_MOCK_LOG=$TMP/mock-drop.log \
 CARDINAL_MOCK_BIND=127.0.0.1:$PORT CARDINAL_MOCK_TOKEN=$TOKEN CARDINAL_MOCK_ACTIVE=vless \
@@ -775,6 +813,7 @@ MOCK_PID=
 kill "$TLS_PID" 2>/dev/null || true
 TLS_PID=
 echo naive > "$D/proto"
+rm -f "$D/cardinal.released"
 rm -f "$D/tproxy.disabled" "$STATUS" "$D/cardinal-intunnel"
 CARDINAL_MOCK_TLS=1 CARDINAL_MOCK_CERT="$TMP/cert.pem" CARDINAL_MOCK_KEY="$TMP/key.pem" \
 CARDINAL_MOCK_BIND=127.0.0.1:$FALL CARDINAL_MOCK_TOKEN=$TOKEN CARDINAL_MOCK_ACTIVE=naive \
@@ -818,14 +857,29 @@ jq -n '{routing:{rules:[
   {type:"field",ip:["geoip:private"],outboundTag:"direct"},
   {type:"field",network:"tcp,udp",outboundTag:"proxy"}
 ]}}' > "$MIG/config.json"
+chmod 600 "$MIG/config.json"
+printf 'wg 10.8.0.1:17892\nvless 10.9.0.8:%s\n' "$PORT" > "$MIG/cardinal-intunnel"
 if VLESS_PANEL_DIR=$MIG CARDINAL_TUNNEL_PORT=$PORT "$ROOT/files/etc/panel/vpn.sh" cardinal-route >/dev/null \
    && [ "$(jq -r '.routing.rules[1].inboundTag[0]' "$MIG/config.json")" = socks ] \
    && [ "$(jq -r '.routing.rules[1].outboundTag' "$MIG/config.json")" = proxy ] \
    && [ "$(jq -r '.routing.rules[2].ip[0]' "$MIG/config.json")" = geoip:private ] \
-   && [ "$(jq -r '.routing.rules[1].port' "$MIG/config.json")" = "$PORT" ]; then
+   && [ "$(jq -r '.routing.rules[1].ip[0]' "$MIG/config.json")" = 10.9.0.8 ] \
+   && [ "$(jq -r '.routing.rules[1].port' "$MIG/config.json")" = "$PORT" ] \
+   && [ "$(stat -c %a "$MIG/config.json")" = 600 ]; then
 	ok "an existing Xray config gains the narrow Cardinal SOCKS route before geoip:private"
 else
-	bad "migrate route: $(jq -c '.routing.rules' "$MIG/config.json" 2>/dev/null)"
+	bad "migrate route: $(jq -c '.routing.rules' "$MIG/config.json" 2>/dev/null) mode=$(stat -c %a "$MIG/config.json" 2>/dev/null)"
+fi
+printf 'wg 10.8.0.1:17892\n' > "$MIG/cardinal-intunnel"
+printf 'CARDINAL_TUNNEL_PORT=%s\n' "$PORT" > "$TMP/vps-sync-port.conf"
+chmod 640 "$MIG/config.json"
+if VLESS_PANEL_DIR=$MIG VPS_SYNC_CONF=$TMP/vps-sync-port.conf "$ROOT/files/etc/panel/vpn.sh" cardinal-route >/dev/null \
+   && [ "$(jq -r '.routing.rules[1].ip[0]' "$MIG/config.json")" = 127.0.0.1 ] \
+   && [ "$(jq -r '.routing.rules[1].port' "$MIG/config.json")" = "$PORT" ] \
+   && [ "$(stat -c %a "$MIG/config.json")" = 640 ]; then
+	ok "a WireGuard gateway line is not used as the Xray Cardinal route"
+else
+	bad "wg route leak: $(jq -c '.routing.rules[1]' "$MIG/config.json" 2>/dev/null) mode=$(stat -c %a "$MIG/config.json" 2>/dev/null)"
 fi
 
 # Source checks for release, coordinated rollback, and persistent released state.
@@ -857,5 +911,124 @@ if grep -q 'WouldBlock' "$ROOT/cardinal/src/client.rs" \
 else
 	bad "poll WouldBlock handling missing"
 fi
+
+# --- health failure after a successful start releases the target ---
+echo vless > "$D/proto"
+rm -f "$D/cardinal.released"
+: > "$TMP/vpn.log"
+rm -f "$D/cardinal.released"
+cat > "$TMP/vpn.sh" <<EOF
+#!/bin/sh
+D="$D"
+log="$TMP/vpn.log"
+echo "\$*" >> "\$log"
+proto=\$(cat "\$D/proto" 2>/dev/null || echo vless)
+case "\$1" in
+  status)
+    echo inst_xray=1
+    echo inst_hysteria=1
+    echo inst_wireguard=1
+    echo active_up=1
+    echo proto=\$proto
+    ;;
+  health) echo fail ;;
+  release) echo release >> "\$log"; echo 1 > "\$D/cardinal.released" ;;
+  cardinal-proto)
+    echo "\$2" > "\$D/proto"
+    rm -f "\$D/cardinal.released"
+    echo switched "\$2" >> "\$log"
+    ;;
+esac
+EOF
+chmod 755 "$TMP/vpn.sh"
+CARDINAL_MOCK_BIND=127.0.0.1:$PORT CARDINAL_MOCK_TOKEN=$TOKEN CARDINAL_MOCK_ACTIVE=hysteria2 \
+CARDINAL_MOCK_EPOCH=21 CARDINAL_MOCK_SOCKS=127.0.0.1:$SOCKS \
+	"$BIN" mock-server >"$TMP/mock-health.log" 2>&1 &
+MOCK_PID=$!
+sleep 0.3
+CARDINAL_IDLE_SECS=1 VPS_SYNC_ATTEMPT_PAUSE=0 CARDINAL_ACTIVATE_SECS=4 \
+	"$BIN" daemon >"$TMP/daemon-health.log" 2>&1 &
+DAEMON_PID=$!
+i=0
+while [ $i -lt 40 ]; do
+	grep -q '^release' "$TMP/vpn.log" && [ -f "$D/cardinal.released" ] && break
+	i=$((i+1)); sleep 0.2
+done
+kill "$DAEMON_PID" 2>/dev/null || true
+wait "$DAEMON_PID" 2>/dev/null || true
+if grep -q '^switched hy2' "$TMP/vpn.log" && grep -q '^release' "$TMP/vpn.log" \
+   && [ -f "$D/cardinal.released" ]; then
+	ok "a health failure after a successful start releases the target and keeps released state"
+else
+	bad "health release: log=$(tr '\n' ';' < "$TMP/vpn.log") released=$( [ -f "$D/cardinal.released" ] && echo yes || echo no)"
+fi
+kill "$MOCK_PID" 2>/dev/null || true
+MOCK_PID=
+
+# --- reset clears the attempted marker while a session is open ---
+echo vless > "$D/proto"
+rm -f "$D/cardinal.released"
+: > "$TMP/vpn.log"
+rm -f "$D/cardinal.released" "$D/cardinal-retry"
+cat > "$TMP/vpn.sh" <<EOF
+#!/bin/sh
+D="$D"
+log="$TMP/vpn.log"
+echo "\$*" >> "\$log"
+proto=\$(cat "\$D/proto" 2>/dev/null || echo vless)
+case "\$1" in
+  status)
+    echo inst_xray=1
+    echo inst_hysteria=1
+    echo active_up=1
+    echo proto=\$proto
+    ;;
+  health)
+    if [ -f "\$D/health-ok" ]; then echo ok; else echo fail; fi
+    ;;
+  release) echo release >> "\$log" ;;
+  cardinal-proto)
+    echo switched "\$2" >> "\$log"
+    if [ -f "\$D/health-ok" ]; then
+      echo "\$2" > "\$D/proto"
+      rm -f "\$D/cardinal.released"
+      exit 0
+    fi
+    exit 1
+    ;;
+esac
+EOF
+chmod 755 "$TMP/vpn.sh"
+CARDINAL_MOCK_BIND=127.0.0.1:$PORT CARDINAL_MOCK_TOKEN=$TOKEN \
+CARDINAL_MOCK_ACTIVE=hysteria2 CARDINAL_MOCK_EPOCH=22 CARDINAL_MOCK_SOCKS=127.0.0.1:$SOCKS \
+	"$BIN" mock-server >"$TMP/mock-reset.log" 2>&1 &
+MOCK_PID=$!
+sleep 0.3
+CARDINAL_IDLE_SECS=2 VPS_SYNC_ATTEMPT_PAUSE=0 "$BIN" daemon >"$TMP/daemon-reset.log" 2>&1 &
+DAEMON_PID=$!
+i=0
+while [ $i -lt 40 ]; do
+	[ "$(grep -c '^switched hy2' "$TMP/vpn.log" || true)" -ge 1 ] && break
+	i=$((i+1)); sleep 0.2
+done
+sleep 2
+before=$(grep -c '^switched hy2' "$TMP/vpn.log" || true)
+touch "$D/health-ok"
+"$BIN" reset >/dev/null 2>&1 || true
+i=0
+while [ $i -lt 40 ]; do
+	[ "$(grep -c '^switched hy2' "$TMP/vpn.log" || true)" -gt "$before" ] && break
+	i=$((i+1)); sleep 0.2
+done
+after=$(grep -c '^switched hy2' "$TMP/vpn.log" || true)
+kill "$DAEMON_PID" 2>/dev/null || true
+wait "$DAEMON_PID" 2>/dev/null || true
+if [ "$before" -ge 1 ] && [ "$after" -gt "$before" ]; then
+	ok "reset clears the daemon attempted marker while a session is open"
+else
+	bad "reset retry: before=$before after=$after log=$(tr '\n' ';' < "$TMP/vpn.log")"
+fi
+kill "$MOCK_PID" 2>/dev/null || true
+MOCK_PID=
 
 if [ "$fail" -eq 0 ]; then echo "All Cardinal v2 tests passed."; else echo "$fail Cardinal v2 test(s) failed." >&2; exit 1; fi

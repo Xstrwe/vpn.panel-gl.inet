@@ -260,4 +260,35 @@ else
 	bad "coord fail: rc=$rc out=$out proto=$(cat "$D/proto") released=$( [ -f "$D/cardinal.released" ] && echo yes || echo no) log=$(tr '\n' ';' < "$TMP/svc.log") err=$(cat "$TMP/err")"
 fi
 
+# A coordinated timeout must kill the whole activation group and disable the target.
+echo hy2 > "$D/proto"
+touch "$TMP/hy.up"
+rm -f "$TMP/late-start" "$D/cardinal.released"
+cat > "$TMP/hooks/xrestart-slow.sh" <<EOF
+#!/bin/sh
+sleep 6
+echo late > "$TMP/late-start"
+echo "xray-client restart" >> "$TMP/svc.log"
+touch "$TMP/xray.up"
+exit 0
+EOF
+chmod 755 "$TMP/hooks/xrestart-slow.sh"
+: > "$TMP/svc.log"
+rc=0
+out=$(env PATH="$TMP/bin:$PATH" VLESS_PANEL_DIR="$D" VLESS_INITD="$TMP/initd" \
+	VLESS_HYSTERIA_DIR="$TMP/hysteria" VLESS_HYSTERIA_BIN="$TMP/bin/nslookup" \
+	VLESS_AURORA_SPLIT="$ROOT/files/usr/libexec/vpn-panel/aurora-split.sh" \
+	VLESS_AU_STEER="$TMP/hooks/steer.sh" VLESS_AU_SKIP_XRAY_TEST=1 \
+	VLESS_AU_XRESTART="$TMP/hooks/xrestart-slow.sh" VLESS_AU_PROBE="$TMP/hooks/probe-ok.sh" \
+	VLESS_AU_DNSCHECK="$TMP/hooks/probe-ok.sh" VLESS_AU_NOLISTENCHECK=1 \
+	CARDINAL_PROTO_BUDGET=2 CARDINAL_RELEASE_WAIT=4 \
+	"$SH" cardinal-proto vless 2>"$TMP/err") || rc=$?
+sleep 6
+if [ "$rc" != 0 ] && [ ! -f "$TMP/late-start" ] \
+   && grep -qx 'xray-client disable' "$TMP/svc.log"; then
+	ok "a coordinated timeout kills the activation group and disables the target"
+else
+	bad "coord timeout: rc=$rc late=$( [ -f "$TMP/late-start" ] && echo yes || echo no) log=$(tr '\n' ';' < "$TMP/svc.log") err=$(cat "$TMP/err")"
+fi
+
 if [ "$fail" -eq 0 ]; then echo "All protocol switch DNS tests passed."; else echo "$fail protocol switch DNS test(s) failed." >&2; exit 1; fi

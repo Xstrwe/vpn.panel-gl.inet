@@ -411,15 +411,38 @@ pub fn write_frame<W: Write>(w: &mut W, key: &[u8; 32], st: &mut FrameState, msg
 }
 
 pub fn read_frame<R: Read>(r: &mut R, key: &[u8; 32], st: &mut FrameState) -> io::Result<Message> {
-    let mut lenb = [0u8; 2];
-    r.read_exact(&mut lenb)?;
-    let n = u16::from_be_bytes(lenb) as usize;
-    let mut frame = vec![0u8; 2 + n];
-    frame[..2].copy_from_slice(&lenb);
-    r.read_exact(&mut frame[2..])?;
-    let msg = open_frame(key, st.recv_ctr, &frame)?;
-    st.recv_ctr = st.recv_ctr.wrapping_add(1);
-    Ok(msg)
+    let mut buf = Vec::new();
+    read_frame_buf(r, key, st, &mut buf)
+}
+
+// Keep partial frames across read timeouts so a short poll cannot drop bytes
+// that read_exact already consumed.
+pub fn read_frame_buf<R: Read>(
+    r: &mut R,
+    key: &[u8; 32],
+    st: &mut FrameState,
+    buf: &mut Vec<u8>,
+) -> io::Result<Message> {
+    loop {
+        if buf.len() >= 2 {
+            let n = u16::from_be_bytes([buf[0], buf[1]]) as usize;
+            if buf.len() >= 2 + n {
+                let frame = buf[..2 + n].to_vec();
+                buf.drain(..2 + n);
+                let msg = open_frame(key, st.recv_ctr, &frame)?;
+                st.recv_ctr = st.recv_ctr.wrapping_add(1);
+                return Ok(msg);
+            }
+        }
+        let mut tmp = [0u8; 4096];
+        match r.read(&mut tmp) {
+            Ok(0) => {
+                return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "eof"));
+            }
+            Ok(k) => buf.extend_from_slice(&tmp[..k]),
+            Err(e) => return Err(e),
+        }
+    }
 }
 
 pub fn client_handshake<S: Read + Write>(

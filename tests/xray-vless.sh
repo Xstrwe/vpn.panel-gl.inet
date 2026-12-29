@@ -160,7 +160,8 @@ fi
 # 7. SOCKS and HTTP outbounds written by the panel are also accepted
 printf '%s\n' '{"address":"192.0.2.80","port":1080,"user":"alice","pass":"secret"}' > "$TMP/socks.json"
 printf '%s\n' '{"address":"192.0.2.81","port":8443,"user":"","pass":"","tls":true,"sni":"proxy.example","allowInsecure":false}' > "$TMP/http.json"
-ucode_gen "$ROOT/files/etc/xray/gen.uc" --base ru > "$TMP/base.json"
+unset CARDINAL_TUNNEL_PORT CARDINAL_INTUNNEL
+VPS_SYNC_CONF=$TMP/missing-vps-sync.conf ucode_gen "$ROOT/files/etc/xray/gen.uc" --base ru > "$TMP/base.json"
 if jq -e '
   (.routing.rules | map(.ip==["geoip:private"]) | index(true)) as $priv
   | (.routing.rules | map(select(.inboundTag==["socks"] and .outboundTag=="proxy" and .network=="tcp")) | .[0]) as $card
@@ -174,6 +175,24 @@ if jq -e '
 	ok "generated Xray config sends only SOCKS Cardinal in-tunnel TCP through proxy before geoip:private"
 else
 	bad "cardinal route: $(jq -c '.routing.rules' "$TMP/base.json")"
+fi
+mkdir -p "$TMP/panel"
+printf 'wg 10.8.0.1:17892\nvless 10.9.0.8:17922\n' > "$TMP/panel/cardinal-intunnel"
+printf 'CARDINAL_TUNNEL_PORT=17933\n' > "$TMP/panel/vps-sync.conf"
+VLESS_PANEL_DIR=$TMP/panel VPS_SYNC_CONF=$TMP/panel/vps-sync.conf ucode_gen "$ROOT/files/etc/xray/gen.uc" --base ru > "$TMP/base-vless.json"
+if [ "$(jq -r '.routing.rules[]|select(.inboundTag==["socks"])|.ip[0]' "$TMP/base-vless.json")" = 10.9.0.8 ] \
+   && [ "$(jq -r '.routing.rules[]|select(.inboundTag==["socks"])|.port' "$TMP/base-vless.json")" = 17922 ]; then
+	ok "generated Cardinal route uses the vless in-tunnel entry and ignores a WireGuard line"
+else
+	bad "vless route: $(jq -c '.routing.rules[1]' "$TMP/base-vless.json")"
+fi
+printf 'wg 10.8.0.1:17892\n' > "$TMP/panel/cardinal-intunnel"
+VLESS_PANEL_DIR=$TMP/panel VPS_SYNC_CONF=$TMP/panel/vps-sync.conf ucode_gen "$ROOT/files/etc/xray/gen.uc" --base ru > "$TMP/base-wg.json"
+if [ "$(jq -r '.routing.rules[]|select(.inboundTag==["socks"])|.ip[0]' "$TMP/base-wg.json")" = 127.0.0.1 ] \
+   && [ "$(jq -r '.routing.rules[]|select(.inboundTag==["socks"])|.port' "$TMP/base-wg.json")" = 17933 ]; then
+	ok "generated Cardinal route falls back to the configured tunnel port"
+else
+	bad "fallback route: $(jq -c '.routing.rules[1]' "$TMP/base-wg.json")"
 fi
 CARDINAL_INTUNNEL='10.9.0.1:17911' ucode_gen "$ROOT/files/etc/xray/gen.uc" --base ru > "$TMP/base-adv.json"
 if [ "$(jq -r '.routing.rules[]|select(.inboundTag==["socks"])|.ip[0]' "$TMP/base-adv.json")" = 10.9.0.1 ] \

@@ -1,7 +1,7 @@
 use crate::config::Config;
 use crate::proto::{
-    client_handshake, derive_psk, read_frame, write_frame, CommitMsg, FrameState, Message, ProposeMsg,
-    SessionKeys, StateMsg,
+    client_handshake, derive_psk, read_frame, read_frame_buf, write_frame, CommitMsg, FrameState,
+    Message, ProposeMsg, SessionKeys, StateMsg,
 };
 use rustls::pki_types::ServerName;
 use rustls::{ClientConfig, ClientConnection, RootCertStore, StreamOwned};
@@ -57,6 +57,7 @@ struct Session {
     keys: SessionKeys,
     frames: FrameState,
     via: &'static str,
+    rx: Vec<u8>,
 }
 
 fn now_iso() -> String {
@@ -192,7 +193,19 @@ fn nonempty(path: &std::path::Path) -> bool {
 }
 
 fn installed_flag(st: &[(String, String)], key: &str, bin: &str) -> bool {
-    st_get(st, key) == "1" || std::path::Path::new(bin).exists()
+    let reported = st_get(st, key);
+    if !reported.is_empty() {
+        return reported == "1";
+    }
+    std::path::Path::new(bin).exists()
+}
+
+fn wg_installed(st: &[(String, String)]) -> bool {
+    let reported = st_get(st, "inst_wireguard");
+    if !reported.is_empty() {
+        return reported == "1";
+    }
+    false
 }
 
 // Match vpn.sh proto_ready: the client proto_switch actually starts, plus the
@@ -215,9 +228,7 @@ fn target_ready(cfg: &Config, local: &str) -> bool {
                 .unwrap_or_else(|_| std::path::PathBuf::from("/etc/naive/config.json"));
             installed_flag(&st, "inst_naive", "/usr/bin/naive") && nonempty(&json)
         }
-        "wg" => {
-            installed_flag(&st, "inst_wireguard", "/usr/bin/wg") && nonempty(&cfg.panel_dir.join("wg.json"))
-        }
+        "wg" => wg_installed(&st) && nonempty(&cfg.panel_dir.join("wg.json")),
         "oc" => {
             let json = std::env::var("VLESS_OC_DIR")
                 .map(|d| std::path::PathBuf::from(d).join("config.json"))
@@ -226,6 +237,17 @@ fn target_ready(cfg: &Config, local: &str) -> bool {
         }
         _ => false,
     }
+}
+
+fn health_cache_path() -> std::path::PathBuf {
+    std::env::var("VLESS_HEALTH_CACHE")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|_| std::path::PathBuf::from("/tmp/aurora-health"))
+}
+
+fn health_ok_fresh(cfg: &Config) -> bool {
+    let _ = fs::remove_file(health_cache_path());
+    health_ok(cfg)
 }
 
 fn health_ok(cfg: &Config) -> bool {
@@ -258,6 +280,32 @@ fn release_vpn(cfg: &Config) -> bool {
         .status()
         .map(|s| s.success())
         .unwrap_or(false)
+}
+
+fn mark_released(cfg: &Config) {
+    let path = cfg.panel_dir.join("cardinal.released");
+    if !path.exists() {
+        let _ = fs::write(path, b"1\n");
+    }
+}
+
+fn daemon_running() -> bool {
+    let Ok(dir) = fs::read_dir("/proc") else {
+        return false;
+    };
+    for ent in dir.flatten() {
+        let cmd = fs::read(ent.path().join("cmdline")).unwrap_or_default();
+        if cmd.is_empty() {
+            continue;
+        }
+        let text = String::from_utf8_lossy(&cmd).replace('\0', " ");
+        if text.contains("daemon")
+            && (text.contains("cardinal-sync") || text.contains("vps-sync.sh"))
+        {
+            return true;
+        }
+    }
+    false
 }
 
 fn load_prev(cfg: &Config) -> (bool, String) {
@@ -705,6 +753,7 @@ fn open_tunnel_session(
         keys,
         frames,
         via: "tunnel",
+        rx: Vec::new(),
     })
 }
 
@@ -718,6 +767,7 @@ fn open_fallback(cfg: &Config, timeout: Duration) -> io::Result<Session> {
         keys,
         frames,
         via: "fallback",
+        rx: Vec::new(),
     })
 }
 
@@ -840,13 +890,23 @@ fn handle_propose(
         );
         return Ok(());
     }
+    if released_epoch.map(|e| p.epoch < e).unwrap_or(false) {
+        *released_epoch = None;
+    }
     if *released_epoch != Some(p.epoch) {
-        if !release_vpn(cfg) {
+        let released = release_vpn(cfg);
+        // A partial release still leaves services down. Record that so the
+        // daemon starts the server protocol afterwards.
+        mark_released(cfg);
+        *released_epoch = Some(p.epoch);
+        if !released && !released_now(cfg) {
             return Err(io::Error::new(io::ErrorKind::Other, "release failed"));
         }
-        *released_epoch = Some(p.epoch);
         // The previous fallback may have been established through the released tunnel.
         open_fresh_fallback(cfg, sess, p.deadline_ms, idle)?;
+        if !released {
+            return Err(io::Error::new(io::ErrorKind::Other, "release failed"));
+        }
     } else if sess.via != "fallback" {
         open_fresh_fallback(cfg, sess, p.deadline_ms, idle)?;
     }
@@ -884,7 +944,7 @@ fn activate_budget() -> Duration {
     )
 }
 
-fn learn_addr_from_fallback(cfg: &Config, local: &str) {
+fn learn_addr_from_fallback(cfg: &Config) {
     if let Ok(mut sess) = open_fallback(cfg, Duration::from_secs(3)) {
         sess.stream.set_timeouts(Duration::from_secs(3));
         if write_frame(
@@ -898,16 +958,30 @@ fn learn_addr_from_fallback(cfg: &Config, local: &str) {
         .is_ok()
         {
             if let Ok(Message::State(s)) = read_frame(&mut sess.stream, &sess.keys.s2c, &mut sess.frames) {
-                remember_addr(cfg, local, &s.in_tunnel_address);
+                remember_addr(
+                    cfg,
+                    local_proto(&s.active_protocol).unwrap_or(""),
+                    &s.in_tunnel_address,
+                );
             }
         }
     }
 }
 
-fn confirm_in_tunnel(cfg: &Config, local: &str, advertised: &str, deadline: Instant) -> Option<Session> {
+fn confirm_in_tunnel(
+    cfg: &Config,
+    local: &str,
+    advertised: &str,
+    deadline: Instant,
+    pause: Duration,
+    once: bool,
+) -> Option<(Session, StateMsg)> {
     while Instant::now() < deadline {
+        if user_vpn_off(cfg) {
+            return None;
+        }
         if tunnel_dest(cfg, local, advertised).is_empty() {
-            learn_addr_from_fallback(cfg, local);
+            learn_addr_from_fallback(cfg);
         }
         if let Ok(sess) = open_tunnel_session(cfg, local, advertised, Duration::from_secs(3)) {
             let mut sess = sess;
@@ -922,18 +996,30 @@ fn confirm_in_tunnel(cfg: &Config, local: &str, advertised: &str, deadline: Inst
             )
             .is_ok()
             {
-                if let Ok(Message::State(_)) = read_frame(&mut sess.stream, &sess.keys.s2c, &mut sess.frames)
+                if let Ok(Message::State(state)) =
+                    read_frame_buf(&mut sess.stream, &sess.keys.s2c, &mut sess.frames, &mut sess.rx)
                 {
-                    return Some(sess);
+                    apply_state(cfg, &state, sess.via, "");
+                    remember_addr(
+                        cfg,
+                        local_proto(&state.active_protocol).unwrap_or(""),
+                        &state.in_tunnel_address,
+                    );
+                    // Keep the State for the caller. Do not rewrite status from a
+                    // confirming reply that still names the previous protocol.
+                    return Some((sess, state));
                 }
             }
         }
-        thread::sleep(Duration::from_millis(250));
+        if once {
+            return None;
+        }
+        thread::sleep(pause);
     }
     None
 }
 
-fn handle_commit(cfg: &Config, sess: &mut Session, c: &CommitMsg, idle: Duration) -> io::Result<bool> {
+fn handle_commit(cfg: &Config, sess: &mut Session, c: &CommitMsg, idle: Duration) -> io::Result<(bool, bool)> {
     remember_addr(
         cfg,
         local_proto(&c.next_protocol).unwrap_or(""),
@@ -943,12 +1029,31 @@ fn handle_commit(cfg: &Config, sess: &mut Session, c: &CommitMsg, idle: Duration
     if c.wait_seconds > 0 {
         thread::sleep(Duration::from_secs(c.wait_seconds as u64));
     }
-    let (tried, live) = activate_committed(cfg, sess, c, c.wait_seconds);
-    if let Some(next) = live {
+    let (tried, live) = activate_committed(cfg, sess, c, c.wait_seconds, true);
+    if let Some((next, state)) = live {
         next.stream.set_timeouts(idle);
         *sess = next;
+        // A confirming State can still name the previous protocol. Treat only a
+        // settled idle/switched State for a different protocol as a rollback.
+        let rolled_back = !state.active_protocol.is_empty()
+            && state.active_protocol != c.next_protocol
+            && (state.phase == "idle" || state.phase == "switched");
+        if rolled_back {
+            apply_state(cfg, &state, sess.via, "");
+            return Ok((tried, false));
+        }
+        let _ = write_frame(
+            &mut sess.stream,
+            &sess.keys.c2s,
+            &mut sess.frames,
+            &Message::GetState {
+                client: cfg.client_name.clone(),
+            },
+        );
+        Ok((tried, true))
+    } else {
+        Ok((tried, false))
     }
-    Ok(tried)
 }
 
 // Switch to the protocol Cardinal committed. Used by CommitSwitch and by
@@ -960,7 +1065,8 @@ fn activate_committed(
     sess: &Session,
     c: &CommitMsg,
     wait: u16,
-) -> (bool, Option<Session>) {
+    confirm_long: bool,
+) -> (bool, Option<(Session, StateMsg)>) {
     if user_vpn_off(cfg) {
         write_status(
             cfg,
@@ -983,6 +1089,7 @@ fn activate_committed(
     let window_end = started + confirm_window();
     let budget = started + activate_budget();
     let mut ok = false;
+    let mut switched = false;
     for _ in 0..3 {
         if Instant::now() >= budget {
             break;
@@ -991,9 +1098,12 @@ fn activate_committed(
         if remain.is_zero() {
             break;
         }
-        if switch_proto(cfg, local, remain) && health_ok(cfg) {
-            ok = true;
-            break;
+        if switch_proto(cfg, local, remain) {
+            switched = true;
+            if health_ok_fresh(cfg) {
+                ok = true;
+                break;
+            }
         }
         thread::sleep(Duration::from_secs(
             std::env::var("VPS_SYNC_ATTEMPT_PAUSE")
@@ -1002,8 +1112,32 @@ fn activate_committed(
                 .unwrap_or(1),
         ));
     }
+    if !ok && switched {
+        // The target came up, but health never passed. Leave it stopped and
+        // keep the released marker so the daemon can follow the server later.
+        let _ = release_vpn(cfg);
+        mark_released(cfg);
+    }
     if ok {
-        let live = confirm_in_tunnel(cfg, local, &c.in_tunnel_address, window_end);
+        let live = if confirm_long {
+            confirm_in_tunnel(
+                cfg,
+                local,
+                &c.in_tunnel_address,
+                window_end,
+                Duration::from_secs(1),
+                false,
+            )
+        } else {
+            confirm_in_tunnel(
+                cfg,
+                local,
+                &c.in_tunnel_address,
+                Instant::now() + Duration::from_secs(4),
+                Duration::from_millis(0),
+                true,
+            )
+        };
         set_blocked(cfg, false);
         write_status(
             cfg,
@@ -1015,7 +1149,7 @@ fn activate_committed(
             "switched",
             "",
             wait,
-            live.as_ref().map(|s| s.via).unwrap_or(sess.via),
+            live.as_ref().map(|s| s.0.via).unwrap_or(sess.via),
         );
         (true, live)
     } else {
@@ -1135,16 +1269,41 @@ fn reconcile_committed(
     let wait = commit.wait_seconds;
     // Record the attempt only after activation was actually tried. A user-off
     // VPN or an unsupported protocol must not suppress a later recovery.
-    let (tried, live) = activate_committed(cfg, sess, &commit, wait);
+    let confirm_long = state.phase == "confirming";
+    let (tried, live) = activate_committed(cfg, sess, &commit, wait, confirm_long);
     if tried {
         *attempted = Some(key);
     }
-    if let Some(next) = live {
+    if let Some((next, confirmed)) = live {
         next.stream.set_timeouts(idle);
         *sess = next;
+        apply_state(cfg, &confirmed, sess.via, "");
         return false;
     }
     tried
+}
+
+fn retry_confirming(cfg: &Config, sess: &mut Session, state: &StateMsg, _idle: Duration) {
+    if state.phase != "confirming" || sess.via != "fallback" || released_now(cfg) || !vpn_on(cfg) {
+        return;
+    }
+    let local = st_get(&vpn_status(cfg), "proto").to_string();
+    if local.is_empty() || remote_proto(&local) != state.active_protocol {
+        return;
+    }
+    let deadline = Instant::now() + confirm_window();
+    if let Some((next, confirmed)) = confirm_in_tunnel(
+        cfg,
+        &local,
+        &state.in_tunnel_address,
+        deadline,
+        Duration::from_secs(1),
+        false,
+    ) {
+        next.stream.set_timeouts(Duration::from_secs(1));
+        *sess = next;
+        apply_state(cfg, &confirmed, sess.via, "");
+    }
 }
 
 fn maybe_upgrade_tunnel(
@@ -1171,7 +1330,16 @@ fn maybe_upgrade_tunnel(
     if local.is_empty() {
         return;
     }
-    match open_tunnel_session(cfg, &local, &state.in_tunnel_address, Duration::from_secs(3)) {
+    if remote_proto(&local) != state.active_protocol {
+        return;
+    }
+    let advertised = remembered_addr(cfg, &local);
+    let advertised = if advertised.is_empty() {
+        state.in_tunnel_address.clone()
+    } else {
+        advertised
+    };
+    match open_tunnel_session(cfg, &local, &advertised, Duration::from_secs(3)) {
         Ok(next) => {
             next.stream.set_timeouts(idle);
             *sess = next;
@@ -1224,26 +1392,42 @@ fn session_loop(
     } else {
         idle_timeout()
     };
-    sess.stream.set_timeouts(idle);
+    let poll = if once { idle } else { Duration::from_secs(1) };
+    sess.stream.set_timeouts(poll);
     let mut probe_outstanding = false;
     let mut got_state = false;
     let mut tunnel_backoff = 2u64;
     let mut tunnel_next = Instant::now();
+    let mut last_probe = Instant::now();
     loop {
         if !once && user_vpn_off(cfg) {
             return Ok(last);
         }
-        match read_frame(&mut sess.stream, &sess.keys.s2c, &mut sess.frames) {
+        if !once && cfg.panel_dir.join("cardinal-retry").exists() {
+            *attempted = None;
+            let _ = fs::remove_file(cfg.panel_dir.join("cardinal-retry"));
+        }
+        match read_frame_buf(
+            &mut sess.stream,
+            &sess.keys.s2c,
+            &mut sess.frames,
+            &mut sess.rx,
+        ) {
             Ok(Message::State(s)) => {
                 probe_outstanding = false;
                 got_state = true;
+                last_probe = Instant::now();
                 apply_state(cfg, &s, sess.via, "");
                 if !once {
+                    if released_epoch.map(|e| s.epoch < e).unwrap_or(false) {
+                        *released_epoch = None;
+                    }
                     let failed = reconcile_committed(cfg, &mut sess, &s, attempted, idle);
                     if failed {
                         // Activation failed. Drop this session and follow State on fallback.
                         return Ok(s);
                     }
+                    retry_confirming(cfg, &mut sess, &s, idle);
                     maybe_upgrade_tunnel(
                         cfg,
                         &mut sess,
@@ -1252,6 +1436,14 @@ fn session_loop(
                         &mut tunnel_backoff,
                         idle,
                     );
+                    let proto = st_get(&vpn_status(cfg), "proto").to_string();
+                    if !released_now(cfg)
+                        && !s.active_protocol.is_empty()
+                        && remote_proto(&proto) == s.active_protocol
+                        && (s.phase == "idle" || s.phase == "switched")
+                    {
+                        *released_epoch = None;
+                    }
                     let proto = st_get(&vpn_status(cfg), "proto").to_string();
                     let local = remote_proto(&proto);
                     if attempted.as_ref() == Some(&attempt_of(&s))
@@ -1293,7 +1485,7 @@ fn session_loop(
             }
             Ok(Message::Commit(c)) => {
                 if !once {
-                    let tried = handle_commit(cfg, &mut sess, &c, idle)?;
+                    let (tried, live) = handle_commit(cfg, &mut sess, &c, idle)?;
                     if tried {
                         *attempted = Some(Attempt {
                             epoch: c.epoch,
@@ -1301,10 +1493,11 @@ fn session_loop(
                             activate_at_ms: c.activate_at_ms,
                         });
                     }
-                    if sess.via != "tunnel" {
+                    if !live {
                         // Confirmation did not land, or activation failed. Follow State on fallback.
                         return Ok(last);
                     }
+                    sess.stream.set_timeouts(poll);
                     continue;
                 }
                 return Ok(last);
@@ -1335,6 +1528,14 @@ fn session_loop(
                     }
                     return Err(e);
                 }
+                if !once {
+                    if user_vpn_off(cfg) {
+                        return Ok(last);
+                    }
+                    if last_probe.elapsed() < idle {
+                        continue;
+                    }
+                }
                 // A persistent session can be quiet while the server has nothing
                 // to push. Probe with GetState. A second timeout means the peer
                 // is gone or silent, so the daemon must reconnect.
@@ -1353,6 +1554,7 @@ fn session_loop(
                     },
                 )?;
                 probe_outstanding = true;
+                last_probe = Instant::now();
             }
             Err(e) => {
                 // A session that already received State is a successful session.
@@ -1368,7 +1570,7 @@ fn session_loop(
 
 pub fn peek_or_poll(once_timeout: Duration, stay_for_switch: bool) -> i32 {
     let cfg = Config::load();
-    if !cfg.enabled || user_vpn_off(&cfg) {
+    if !cfg.enabled || user_vpn_off(&cfg) || !daemon_running() {
         return 0;
     }
     if !cfg.have_creds() {
@@ -1633,6 +1835,14 @@ mod tests {
         assert!(!target_ready(&cfg, "vless"));
         fs::write(dir.join("link.txt"), "vless://x\n").unwrap();
         assert!(target_ready(&cfg, "vless"));
+        fs::write(dir.join("wg.json"), "{}\n").unwrap();
+        assert!(target_ready(&cfg, "wg"));
+        fs::write(
+            &vpn,
+            "#!/bin/sh\necho inst_hysteria=1\necho inst_wireguard=0\n",
+        )
+        .unwrap();
+        assert!(!target_ready(&cfg, "wg"));
         assert!(!target_ready(&cfg, "hy2"));
         fs::write(hyd.join("client.yaml"), "server: hy\n").unwrap();
         assert!(target_ready(&cfg, "hy2"));

@@ -31,9 +31,26 @@ function split_host_port(addr, defport) {
 	}
 	return [ addr, defport ];
 }
+function conf_tunnel_port() {
+	let envp = getenv('CARDINAL_TUNNEL_PORT') || '';
+	if (envp != '' && +envp > 0) return +envp;
+	let conf = getenv('VPS_SYNC_CONF') || '/etc/panel/vps-sync.conf';
+	let text = fs.readfile(conf) || '';
+	for (let line in split(text, '\n')) {
+		line = trim(line);
+		if (index(line, 'CARDINAL_TUNNEL_PORT=') != 0) continue;
+		let v = trim(substr(line, length('CARDINAL_TUNNEL_PORT=')));
+		v = replace(v, /"/g, '');
+		v = replace(v, /'/g, '');
+		if (+v > 0) return +v;
+	}
+	return 17892;
+}
+function xray_family(proto) {
+	return proto == 'vless' || proto == 'socks' || proto == 'http';
+}
 function cardinal_dest() {
-	let port = +(getenv('CARDINAL_TUNNEL_PORT') || '17892');
-	if (port <= 0) port = 17892;
+	let port = conf_tunnel_port();
 	let addr = trim(getenv('CARDINAL_INTUNNEL') || '');
 	if (addr == '') {
 		let panel = getenv('VLESS_PANEL_DIR') || '/etc/xray';
@@ -42,10 +59,14 @@ function cardinal_dest() {
 			line = trim(line);
 			if (line == '') continue;
 			let sp = index(line, ' ');
-			addr = sp < 0 ? line : trim(substr(line, sp + 1));
+			if (sp < 0) continue;
+			let proto = substr(line, 0, sp);
+			if (!xray_family(proto)) continue;
+			addr = trim(substr(line, sp + 1));
 			if (addr != '') break;
 		}
 	}
+	if (addr == '') addr = '127.0.0.1:' + port;
 	return split_host_port(addr, port);
 }
 function cardinal_rule() {
