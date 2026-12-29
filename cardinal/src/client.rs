@@ -1253,7 +1253,6 @@ fn follow_fallback_state(
     cfg: &Config,
     sess: &mut Session,
     next_protocol: &str,
-    attempted: &mut Option<Attempt>,
     idle: Duration,
 ) -> io::Result<bool> {
     let mut next = open_fallback(cfg, Duration::from_secs(8))?;
@@ -1286,7 +1285,14 @@ fn follow_fallback_state(
     if state.active_protocol == next_protocol {
         return Ok(false);
     }
-    let _ = reconcile_committed(cfg, sess, &state, attempted, idle);
+    write_frame(
+        &mut sess.stream,
+        &sess.keys.c2s,
+        &mut sess.frames,
+        &Message::GetState {
+            client: cfg.client_name.clone(),
+        },
+    )?;
     Ok(true)
 }
 
@@ -1296,7 +1302,6 @@ fn handle_propose(
     p: &ProposeMsg,
     released_epoch: &mut Option<u64>,
     acked: &mut Option<(u64, String)>,
-    attempted: &mut Option<Attempt>,
     idle: Duration,
     start_now: bool,
 ) -> io::Result<bool> {
@@ -1377,7 +1382,7 @@ fn handle_propose(
     }
     let _ = release_vpn(cfg);
     mark_released(cfg);
-    follow_fallback_state(cfg, sess, &p.next_protocol, attempted, idle)
+    follow_fallback_state(cfg, sess, &p.next_protocol, idle)
 }
 
 fn learn_addr_from_fallback(cfg: &Config) {
@@ -2005,27 +2010,10 @@ fn session_loop(
                     if cycle.waiting && p.next_protocol == cycle.started {
                         // Acknowledge on this session and keep waiting for
                         // CommitSwitch or a settled State.
-                        handle_propose(
-                            cfg,
-                            &mut sess,
-                            &p,
-                            released_epoch,
-                            acked,
-                            attempted,
-                            idle,
-                            false,
-                        )?;
+                        handle_propose(cfg, &mut sess, &p, released_epoch, acked, idle, false)?;
                     } else if !cycle.waiting {
-                        let switched = handle_propose(
-                            cfg,
-                            &mut sess,
-                            &p,
-                            released_epoch,
-                            acked,
-                            attempted,
-                            idle,
-                            true,
-                        )?;
+                        let switched =
+                            handle_propose(cfg, &mut sess, &p, released_epoch, acked, idle, true)?;
                         if !switched && !user_vpn_off(cfg) {
                             begin_failure_cycle(
                                 cfg,

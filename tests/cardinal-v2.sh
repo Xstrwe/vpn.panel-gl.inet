@@ -439,6 +439,122 @@ TLS_PID=
 MOCK_PID=
 sleep 0.2
 
+# --- a cancelled switch restores the previous protocol ---
+: > "$TMP/vpn.log"
+echo vless > "$D/proto"
+rm -f "$D/cardinal.released" "$CARDINAL_MOCK_STATE"
+cat > "$TMP/vpn.sh" <<EOF
+#!/bin/sh
+D="$D"
+log="$TMP/vpn.log"
+echo "\$*" >> "\$log"
+proto=\$(cat "\$D/proto" 2>/dev/null || echo vless)
+case "\$1" in
+  status) echo inst_xray=1; echo inst_hysteria=1; echo inst_naive=1; echo active_up=1; echo proto=\$proto ;;
+  health) echo ok ;;
+  release) echo release >> "\$log" ;;
+  cardinal-proto)
+    echo "\$2" > "\$D/proto"
+    rm -f "\$D/cardinal.released"
+    echo switched "\$2" >> "\$log"
+    ;;
+  cardinal-launch) echo launch "\$2" >> "\$log" ;;
+esac
+EOF
+chmod 755 "$TMP/vpn.sh"
+CARDINAL_MOCK_NO_COMMIT=1 CARDINAL_MOCK_REFUSE_AFTER_ACK=1 \
+CARDINAL_MOCK_BIND=127.0.0.1:$PORT CARDINAL_MOCK_TOKEN=$TOKEN CARDINAL_MOCK_ACTIVE=vless \
+CARDINAL_MOCK_NEXT=hysteria2 CARDINAL_MOCK_EPOCH=55 CARDINAL_MOCK_SOCKS=127.0.0.1:$SOCKS \
+CARDINAL_MOCK_INTUNNEL=127.0.0.1:$PORT \
+	"$BIN" mock-server >"$TMP/mock-cancel.err" 2>&1 &
+MOCK_PID=$!
+CARDINAL_MOCK_TLS=1 CARDINAL_MOCK_CERT="$TMP/cert.pem" CARDINAL_MOCK_KEY="$TMP/key.pem" \
+CARDINAL_MOCK_BIND=127.0.0.1:$FALL CARDINAL_MOCK_TOKEN=$TOKEN CARDINAL_MOCK_ACTIVE=vless \
+CARDINAL_MOCK_EPOCH=55 CARDINAL_MOCK_INTUNNEL=127.0.0.1:$PORT \
+	"$BIN" mock-server >"$TMP/tls-cancel.err" 2>&1 &
+TLS_PID=$!
+sleep 0.3
+CARDINAL_IDLE_SECS=2 "$BIN" daemon >"$TMP/daemon-cancel.log" 2>&1 &
+DAEMON_PID=$!
+i=0
+while [ $i -lt 40 ]; do
+	grep -q '^switched vless' "$TMP/vpn.log" && break
+	i=$((i+1)); sleep 0.2
+done
+kill "$DAEMON_PID" 2>/dev/null || true
+wait "$DAEMON_PID" 2>/dev/null || true
+if grep -q '^switched hy2' "$TMP/vpn.log" && grep -q '^switched vless' "$TMP/vpn.log" \
+   && [ "$(cat "$D/proto")" = vless ] && ! grep -q '^launch ' "$TMP/vpn.log"; then
+	ok "a cancelled switch restores the previous protocol"
+else
+	bad "cancel restore: proto=$(cat "$D/proto") log=$(tr '\n' ';' < "$TMP/vpn.log")"
+fi
+kill "$TLS_PID" "$MOCK_PID" 2>/dev/null || true
+TLS_PID=
+MOCK_PID=
+sleep 0.2
+
+# --- a failed restore after a cancelled switch starts the failure cycle ---
+: > "$TMP/vpn.log"
+: > "$TMP/mock-cancel-fail.log"
+echo vless > "$D/proto"
+rm -f "$D/cardinal.released" "$CARDINAL_MOCK_STATE"
+cat > "$TMP/vpn.sh" <<EOF
+#!/bin/sh
+D="$D"
+log="$TMP/vpn.log"
+echo "\$*" >> "\$log"
+proto=\$(cat "\$D/proto" 2>/dev/null || echo vless)
+case "\$1" in
+  status) echo inst_xray=1; echo inst_hysteria=1; echo inst_naive=1; echo active_up=1; echo proto=\$proto ;;
+  health) [ "\$proto" = hy2 ] && echo ok || echo fail ;;
+  release) echo release >> "\$log" ;;
+  cardinal-proto)
+    if [ "\$2" = vless ]; then echo switched vless >> "\$log"; exit 1; fi
+    echo "\$2" > "\$D/proto"
+    rm -f "\$D/cardinal.released"
+    echo switched "\$2" >> "\$log"
+    ;;
+  cardinal-launch)
+    echo "\$2" > "\$D/proto"
+    echo launch "\$2" >> "\$log"
+    ;;
+esac
+EOF
+chmod 755 "$TMP/vpn.sh"
+CARDINAL_MOCK_NO_COMMIT=1 CARDINAL_MOCK_REFUSE_AFTER_ACK=1 CARDINAL_MOCK_LOG=$TMP/mock-cancel-fail.log \
+CARDINAL_MOCK_BIND=127.0.0.1:$PORT CARDINAL_MOCK_TOKEN=$TOKEN CARDINAL_MOCK_ACTIVE=vless \
+CARDINAL_MOCK_NEXT=hysteria2 CARDINAL_MOCK_EPOCH=56 CARDINAL_MOCK_SOCKS=127.0.0.1:$SOCKS \
+CARDINAL_MOCK_INTUNNEL=127.0.0.1:$PORT \
+	"$BIN" mock-server >"$TMP/mock-cancel-fail.err" 2>&1 &
+MOCK_PID=$!
+CARDINAL_MOCK_TLS=1 CARDINAL_MOCK_CERT="$TMP/cert.pem" CARDINAL_MOCK_KEY="$TMP/key.pem" \
+CARDINAL_MOCK_LOG=$TMP/mock-cancel-fail.log CARDINAL_MOCK_BIND=127.0.0.1:$FALL \
+CARDINAL_MOCK_TOKEN=$TOKEN CARDINAL_MOCK_ACTIVE=vless CARDINAL_MOCK_EPOCH=56 \
+CARDINAL_MOCK_INTUNNEL=127.0.0.1:$PORT \
+	"$BIN" mock-server >"$TMP/tls-cancel-fail.err" 2>&1 &
+TLS_PID=$!
+sleep 0.3
+CARDINAL_IDLE_SECS=2 "$BIN" daemon >"$TMP/daemon-cancel-fail.log" 2>&1 &
+DAEMON_PID=$!
+i=0
+while [ $i -lt 40 ]; do
+	grep -q '^failure ' "$TMP/mock-cancel-fail.log" && break
+	i=$((i+1)); sleep 0.2
+done
+kill "$DAEMON_PID" 2>/dev/null || true
+wait "$DAEMON_PID" 2>/dev/null || true
+if grep -q '^switched vless' "$TMP/vpn.log" && grep -q '^failure 56 vless ' "$TMP/mock-cancel-fail.log" \
+   && grep -q '^launch ' "$TMP/vpn.log"; then
+	ok "a failed restore after a cancelled switch starts the failure cycle"
+else
+	bad "cancel fail: log=$(tr '\n' ';' < "$TMP/vpn.log") mock=$(tr '\n' ';' < "$TMP/mock-cancel-fail.log")"
+fi
+kill "$TLS_PID" "$MOCK_PID" 2>/dev/null || true
+TLS_PID=
+MOCK_PID=
+sleep 0.2
+
 # --- a replacement proposal for the same epoch is not treated as already acknowledged ---
 : > "$TMP/vpn.log"
 echo vless > "$D/proto"
