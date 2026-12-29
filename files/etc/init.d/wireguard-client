@@ -16,10 +16,10 @@ WGSIP=${AURORA_WG_SERVER_IP:-/etc/xray/wg.server_ip}
 QUIC_BIN=${AURORA_QUIC_UDP:-/usr/libexec/vpn-panel/quic-udp}
 QUIC_SETTINGS=${AURORA_QUIC_SETTINGS:-/tmp/aurora-wg-quic.json}
 QUIC_READY=${QUIC_SETTINGS}.ready
-QUIC_SUP=${AURORA_QUIC_SUP:-/tmp/aurora-wg-quic.sup}
-QUIC_CHILD=${AURORA_QUIC_CHILD:-/tmp/aurora-wg-quic.pid}
+QUIC_INIT=${AURORA_WG_QUIC_INIT:-/etc/init.d/wg-quic}
 QUIC_LOCAL_PORT=${AURORA_QUIC_LOCAL_PORT:-39281}
 QUIC_WAIT=${AURORA_QUIC_WAIT:-25}
+QUIC_STOP_WAIT=${AURORA_QUIC_STOP_WAIT:-10}
 # wg-quick applies DNS with resolvconf. OpenWrt uses dnsmasq, so the same
 # effect is done here on start and undone on stop. UCI is not changed.
 WGDNSSTATE=${AURORA_WG_DNS_STATE:-/tmp/aurora-wg-dns.rules}
@@ -202,29 +202,43 @@ wg_json_escape() {
 	printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g'
 }
 
-wg_quic_stop() {
-	# Drop the settings file first so the supervisor does not start quic-udp again.
-	rm -f "$QUIC_SETTINGS" "$QUIC_READY"
-	if [ -f "$QUIC_CHILD" ]; then
-		_cp=$(cat "$QUIC_CHILD" 2>/dev/null)
-		[ -n "$_cp" ] && kill "$_cp" 2>/dev/null
-	fi
-	if [ -f "$QUIC_SUP" ]; then
-		_sp=$(cat "$QUIC_SUP" 2>/dev/null)
-		[ -n "$_sp" ] && kill "$_sp" 2>/dev/null
-	fi
-	rm -f "$QUIC_SUP" "$QUIC_CHILD" "$QUIC_SETTINGS" "$QUIC_READY"
-	return 0
+wg_quic_pids() {
+	for _pd in /proc/[0-9]*; do
+		[ -r "$_pd/cmdline" ] || continue
+		_cmd=$(tr '\0' ' ' < "$_pd/cmdline" 2>/dev/null) || continue
+		case "$_cmd" in
+			*"$QUIC_BIN"*"$QUIC_SETTINGS"*) echo "${_pd##*/}" ;;
+		esac
+	done
 }
 
-wg_quic_loop() {
-	while [ -f "$QUIC_SETTINGS" ]; do
-		"$QUIC_BIN" "$QUIC_SETTINGS" >/dev/null 2>&1 &
-		echo $! > "$QUIC_CHILD"
-		wait $! 2>/dev/null
-		[ -f "$QUIC_SETTINGS" ] || break
+wg_quic_port_busy() {
+	_hex=$(printf '%04X' "$QUIC_LOCAL_PORT")
+	grep -qi ":$_hex " /proc/net/udp /proc/net/udp6 2>/dev/null
+}
+
+wg_quic_stop() {
+	if [ -x "$QUIC_INIT" ]; then
+		AURORA_QUIC_UDP="$QUIC_BIN" AURORA_QUIC_SETTINGS="$QUIC_SETTINGS" \
+			"$QUIC_INIT" stop >/dev/null 2>&1 || true
+	fi
+	_n=0
+	while [ "$_n" -lt "$QUIC_STOP_WAIT" ]; do
+		[ -z "$(wg_quic_pids)" ] && ! wg_quic_port_busy && break
 		sleep 1
+		_n=$((_n + 1))
 	done
+	for _pid in $(wg_quic_pids); do
+		kill -9 "$_pid" 2>/dev/null || true
+	done
+	_n=0
+	while [ "$_n" -lt 3 ]; do
+		[ -z "$(wg_quic_pids)" ] && ! wg_quic_port_busy && break
+		sleep 1
+		_n=$((_n + 1))
+	done
+	rm -f "$QUIC_SETTINGS" "$QUIC_READY"
+	return 0
 }
 
 wg_quic_start() {
@@ -235,9 +249,8 @@ wg_quic_start() {
 	[ "$_qp" -ge 1 ] && [ "$_qp" -le 65535 ] || { wg_fail "Andromeda-QUIC-Port is missing or invalid"; return 1; }
 	case "$_qs" in ''|*[!A-Za-z0-9.-]*) wg_fail "Andromeda-QUIC-SNI is missing or invalid"; return 1;; esac
 	[ -n "$_qk" ] || { wg_fail "Andromeda-QUIC-Secret is missing or invalid"; return 1; }
-	case "$_qk" in *'
-'*) wg_fail "Andromeda-QUIC-Secret is missing or invalid"; return 1;; esac
 	[ -x "$QUIC_BIN" ] || { wg_fail "quic-udp is not installed ($QUIC_BIN)"; return 1; }
+	[ -x "$QUIC_INIT" ] || { wg_fail "wg-quic is not installed ($QUIC_INIT)"; return 1; }
 	_ep=$(jq -r '.settings.peers[0].endpoint // empty' "$WGJ" 2>/dev/null)
 	[ -n "$_ep" ] || { wg_fail "WireGuard peer has no endpoint for QUIC"; return 1; }
 	_resolved=$(wg_resolve "$_ep") || { wg_fail "cannot resolve the WireGuard endpoint $_ep"; return 1; }
@@ -245,17 +258,17 @@ wg_quic_start() {
 	_wgport=${_ep##*:}
 	case "$_wgport" in ''|*[!0-9]*) wg_fail "WireGuard endpoint port is invalid"; return 1;; esac
 	wg_quic_stop
-	umask 077
-	{
+	(
+		umask 077
 		printf '{"server":"%s:%s","sni":"%s","wireguard_port":%s,"local_port":%s,"secret":"' \
 			"$_ip" "$_qp" "$_qs" "$_wgport" "$QUIC_LOCAL_PORT"
 		wg_json_escape "$_qk"
 		printf '"}\n'
-	} > "$QUIC_SETTINGS" || { wg_fail "cannot write the QUIC settings"; return 1; }
+	) > "$QUIC_SETTINGS" || { wg_fail "cannot write the QUIC settings"; return 1; }
 	chmod 600 "$QUIC_SETTINGS" || return 1
-	# Detach stdio so a caller that redirects the init script does not wait for the supervisor.
-	wg_quic_loop </dev/null >/dev/null 2>&1 &
-	echo $! > "$QUIC_SUP"
+	rm -f "$QUIC_READY"
+	AURORA_QUIC_UDP="$QUIC_BIN" AURORA_QUIC_SETTINGS="$QUIC_SETTINGS" \
+		"$QUIC_INIT" start >/dev/null 2>&1 || { wg_quic_stop; wg_fail "wg-quic did not start"; return 1; }
 	_n=0
 	while [ "$_n" -lt "$QUIC_WAIT" ]; do
 		[ -f "$QUIC_READY" ] && return 0

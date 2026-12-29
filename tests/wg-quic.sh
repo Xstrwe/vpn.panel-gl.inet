@@ -3,6 +3,7 @@
 set -u
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 INIT=$ROOT/files/etc/init.d/wireguard-client
+QUIC_INIT=$ROOT/files/etc/init.d/wg-quic
 fail=0
 ok() { echo "ok - $1"; }
 bad() { echo "FAIL - $1"; fail=$((fail+1)); }
@@ -26,16 +27,63 @@ cat > "$TMP/bin/nslookup" <<'EOF'
 printf 'Server: 127.0.0.1\nAddress: 127.0.0.1#53\n\nName: %s\nAddress: 203.0.113.77\n' "$1"
 EOF
 cat > "$TMP/bin/quic-udp" <<EOF
-#!/bin/sh
-echo "quic-udp \$*" >> "$TMP/quic.log"
-[ "\$#" = 1 ] || exit 2
-grep -q '"secret":"quic-secret"' "\$1" || exit 3
-[ "\${FAKE_QUIC_READY:-1}" = 1 ] && echo ready > "\$1.ready"
-while [ -f "\$1" ]; do sleep 1; done
-rm -f "\$1.ready"
-exit 1
+#!/usr/bin/env python3
+import os, signal, socket, sys, time
+path = sys.argv[1]
+with open("$TMP/quic.log", "a") as log:
+    log.write("quic-udp %s\n" % path)
+secret_ok = False
+try:
+    secret_ok = '"secret":"quic-secret"' in open(path).read()
+except OSError:
+    sys.exit(3)
+if not secret_ok:
+    sys.exit(3)
+sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+sock.bind(("127.0.0.1", 39281))
+if os.environ.get("FAKE_QUIC_READY", "1") == "1":
+    open(path + ".ready", "w").write("ready\n")
+stopping = {"v": False}
+def _term(*_args):
+    stopping["v"] = True
+signal.signal(signal.SIGTERM, _term)
+while os.path.exists(path) and not stopping["v"]:
+    time.sleep(0.1)
+time.sleep(2)
+try:
+    os.remove(path + ".ready")
+except OSError:
+    pass
+sock.close()
+sys.exit(1)
 EOF
-chmod 755 "$TMP/bin/"*
+# Host stand-in for procd: start quic-udp and respawn it after the session drops.
+cat > "$TMP/bin/wg-quic" <<EOF
+#!/bin/sh
+echo "wg-quic \$*" >> "$TMP/quic.log"
+case "\$1" in
+  start)
+    [ -s "$TMP/quic.json" ] || exit 1
+    (
+      while [ -f "$TMP/quic.json" ]; do
+        "$TMP/bin/quic-udp" "$TMP/quic.json" &
+        echo \$! > "$TMP/child"
+        wait \$!
+        [ -f "$TMP/quic.json" ] || break
+        sleep 3
+      done
+    ) &
+    echo \$! > "$TMP/sup"
+    ;;
+  stop)
+    if [ -f "$TMP/sup" ]; then kill "\$(cat "$TMP/sup")" 2>/dev/null; fi
+    if [ -f "$TMP/child" ]; then kill "\$(cat "$TMP/child")" 2>/dev/null; fi
+    ;;
+  disable|enable) echo "wg-quic \$1" >> "$TMP/enable.log" ;;
+esac
+exit 0
+EOF
+chmod 755 "$TMP/bin/"* "$QUIC_INIT"
 
 cat > "$TMP/wg.json" <<'EOF'
 {"protocol":"wireguard","settings":{"secretKey":"SECRETKEY","address":["10.0.0.2/32"],"mtu":1380,"peers":[{"publicKey":"PUBKEY","endpoint":"vpn.example:51820","allowedIPs":["0.0.0.0/0"]}]}}
@@ -50,11 +98,29 @@ run_wg() {
 		AURORA_WG_SERVER_IP="$TMP/wg.server_ip" \
 		AURORA_QUIC_UDP="$TMP/bin/quic-udp" \
 		AURORA_QUIC_SETTINGS="$TMP/quic.json" \
-		AURORA_QUIC_SUP="$TMP/sup" \
-		AURORA_QUIC_CHILD="$TMP/child" \
+		AURORA_WG_QUIC_INIT="$TMP/bin/wg-quic" \
 		AURORA_QUIC_WAIT="${AURORA_QUIC_WAIT:-3}" \
+		AURORA_QUIC_STOP_WAIT="${AURORA_QUIC_STOP_WAIT:-8}" \
 		sh -c ". '$INIT'; $1"
 }
+
+port_busy() {
+	grep -qi ':9971 ' /proc/net/udp /proc/net/udp6 2>/dev/null
+}
+
+# The packaged procd script respawns forever, logs stderr, and is not a boot service.
+if grep -q 'USE_PROCD=1' "$QUIC_INIT" \
+   && grep -q 'procd_set_param command "$QUIC_BIN" "$QUIC_SETTINGS"' "$QUIC_INIT" \
+   && grep -q 'procd_set_param respawn 3600 3 0' "$QUIC_INIT" \
+   && grep -q 'procd_set_param stderr 1' "$QUIC_INIT" \
+   && ! grep -q '^START=' "$QUIC_INIT" \
+   && grep -q 'etc/init.d/wg-quic' "$ROOT/build.sh" \
+   && grep -q '/etc/init.d/wg-quic disable' "$ROOT/control/postinst" \
+   && ! grep -q 'wg-quic enable' "$ROOT/control/postinst" "$ROOT/files/etc/panel/vpn.sh" "$ROOT/files/etc/init.d/wireguard-client"; then
+	ok "wg-quic is a procd service with unlimited respawn, and nothing enables it at boot"
+else
+	bad "wg-quic packaging or procd settings"
+fi
 
 # Absent QUIC comments keep the plain endpoint and MTU.
 printf '[Peer]\nEndpoint = vpn.example:51820\n' > "$TMP/wg.conf"
@@ -62,7 +128,7 @@ printf '[Peer]\nEndpoint = vpn.example:51820\n' > "$TMP/wg.conf"
 if run_wg start >/dev/null 2>&1 \
    && grep -qx 'Endpoint = 203.0.113.77:51820' "$TMP/setconf.txt" \
    && grep -qx 'ip link set dev wg-aurora mtu 1380 up' "$TMP/calls.log" \
-   && [ ! -e "$TMP/quic.log" ] && [ ! -e "$TMP/quic.json" ]; then
+   && ! grep -q 'wg-quic start' "$TMP/quic.log" 2>/dev/null && [ ! -e "$TMP/quic.json" ]; then
 	ok "a profile without QUIC comments still uses the resolved WireGuard endpoint"
 else
 	bad "absent quic: $(tr '\n' ';' < "$TMP/calls.log") $(cat "$TMP/setconf.txt" 2>/dev/null)"
@@ -81,6 +147,7 @@ echo 203.0.113.77 > "$TMP/wg.server_ip"
 cp "$TMP/wg.conf" "$TMP/wg.conf.orig"
 : > "$TMP/calls.log"
 : > "$TMP/quic.log"
+_umask_before=$(umask)
 if run_wg start >/dev/null 2>&1 \
    && grep -qx 'Endpoint = 127.0.0.1:39281' "$TMP/setconf.txt" \
    && grep -qx 'ip link set dev wg-aurora mtu 1280 up' "$TMP/calls.log" \
@@ -88,38 +155,72 @@ if run_wg start >/dev/null 2>&1 \
    && grep -q '"server":"203.0.113.77:443"' "$TMP/quic.json" \
    && grep -q '"wireguard_port":51820' "$TMP/quic.json" \
    && grep -q '"local_port":39281' "$TMP/quic.json" \
-   && grep -qx "quic-udp $TMP/quic.json" "$TMP/quic.log" \
+   && grep -q "quic-udp $TMP/quic.json" "$TMP/quic.log" \
+   && grep -qx 'wg-quic start' "$TMP/quic.log" \
    && ! grep -q 'quic-secret' "$TMP/quic.log" \
    && cmp -s "$TMP/wg.json" "$TMP/wg.json.orig" \
    && cmp -s "$TMP/wg.conf" "$TMP/wg.conf.orig" \
-   && [ "$(cat "$TMP/wg.server_ip")" = 203.0.113.77 ]; then
+   && [ "$(cat "$TMP/wg.server_ip")" = 203.0.113.77 ] \
+   && port_busy; then
 	ok "QUIC comments start quic-udp and point the peer at the local port without rewriting the saved profile"
 else
 	bad "present quic: $(tr '\n' ';' < "$TMP/calls.log") $(cat "$TMP/setconf.txt" 2>/dev/null) $(cat "$TMP/quic.log" 2>/dev/null)"
 fi
 
+# umask 077 used while writing settings must not leak into the caller.
+_leaked=$(
+	umask 022
+	env PATH="$TMP/bin:$PATH" \
+		AURORA_WG_JSON="$TMP/wg.json" AURORA_WG_CONF="$TMP/wg.conf" \
+		AURORA_WG_CACHE="$TMP/wg.resolved" AURORA_WG_SERVER_IP="$TMP/wg.server_ip" \
+		AURORA_QUIC_UDP="$TMP/bin/quic-udp" AURORA_QUIC_SETTINGS="$TMP/quic.json" \
+		AURORA_WG_QUIC_INIT="$TMP/bin/wg-quic" AURORA_QUIC_WAIT=3 \
+		sh -c ". '$INIT'; start >/dev/null; umask"
+)
+if [ "$_leaked" = 0022 ]; then
+	ok "writing the QUIC settings does not change the caller umask"
+else
+	bad "umask leaked: $_leaked (before $_umask_before)"
+fi
+
+# Restart the present session for the remaining checks.
+: > "$TMP/quic.log"
+run_wg start >/dev/null 2>&1
+
 # A dropped quic-udp process is started again. The secret stays off the command line.
 _child=$(cat "$TMP/child" 2>/dev/null)
 kill "$_child" 2>/dev/null
-sleep 2
+sleep 6
 _starts=$(grep -c "^quic-udp $TMP/quic.json$" "$TMP/quic.log" 2>/dev/null || echo 0)
 if [ "$_starts" -ge 2 ] && [ -f "$TMP/quic.json.ready" ] && ! grep -q 'quic-secret' "$TMP/quic.log"; then
-	ok "the QUIC supervisor restarts quic-udp after the session drops"
+	ok "wg-quic restarts quic-udp after the session drops"
 else
 	bad "supervisor restart: starts=$_starts log=$(tr '\n' ';' < "$TMP/quic.log")"
 fi
 
-# Cleanup stops the supervisor and removes the temporary files.
+# Stop waits until the process is gone and the local port is free, then removes files.
 _child=$(cat "$TMP/child" 2>/dev/null)
-_sup=$(cat "$TMP/sup" 2>/dev/null)
+_t0=$(date +%s)
 run_wg stop >/dev/null 2>&1
-sleep 0.2
-if [ ! -e "$TMP/quic.json" ] && [ ! -e "$TMP/quic.json.ready" ] && [ ! -e "$TMP/sup" ] && [ ! -e "$TMP/child" ] \
-   && ! kill -0 "$_child" 2>/dev/null && ! kill -0 "$_sup" 2>/dev/null; then
-	ok "stopping WireGuard stops quic-udp and removes its temporary files"
+_t1=$(date +%s)
+if [ ! -e "$TMP/quic.json" ] && [ ! -e "$TMP/quic.json.ready" ] \
+   && ! kill -0 "$_child" 2>/dev/null && ! port_busy \
+   && [ $((_t1 - _t0)) -ge 2 ]; then
+	ok "stopping WireGuard waits for quic-udp and port 39281 before removing temporary files"
 else
-	bad "cleanup left child=$_child sup=$_sup files=$(ls "$TMP"/quic.json "$TMP"/sup "$TMP"/child 2>/dev/null)"
+	bad "cleanup child=$_child elapsed=$((_t1-_t0)) port=$(port_busy && echo busy || echo free) files=$(ls "$TMP"/quic.json "$TMP"/quic.json.ready 2>/dev/null)"
 fi
+
+# A leftover readiness file must not satisfy the next start.
+echo stale > "$TMP/quic.json.ready"
+msg=$(FAKE_QUIC_READY=0 AURORA_QUIC_WAIT=1 run_wg start 2>&1) || rc=$?
+if [ "${rc:-0}" != 0 ] && printf '%s' "$msg" | grep -q 'quic-udp did not become ready' \
+   && [ ! -e "$TMP/quic.json.ready" ]; then
+	ok "a stale readiness file does not satisfy the next QUIC start"
+else
+	bad "stale ready: rc=${rc:-0} msg=$msg"
+fi
+rc=0
 
 # Incomplete comments fail startup and do not fall back to plain WireGuard.
 printf '# Andromeda-QUIC-Port = 443\n' > "$TMP/wg.conf"
@@ -127,7 +228,7 @@ printf '# Andromeda-QUIC-Port = 443\n' > "$TMP/wg.conf"
 rm -f "$TMP/quic.log" "$TMP/setconf.txt"
 msg=$(run_wg start 2>&1) || rc=$?
 if [ "${rc:-0}" != 0 ] && printf '%s' "$msg" | grep -q 'Andromeda-QUIC-SNI is missing or invalid' \
-   && [ ! -e "$TMP/setconf.txt" ] && [ ! -e "$TMP/quic.log" ] \
+   && [ ! -e "$TMP/setconf.txt" ] && ! grep -q 'wg-quic start' "$TMP/quic.log" 2>/dev/null \
    && grep -qx 'ip link del wg-aurora' "$TMP/calls.log"; then
 	ok "incomplete QUIC comments fail startup instead of using plain WireGuard"
 else
@@ -144,7 +245,8 @@ EOF
 rm -f "$TMP/setconf.txt"
 msg=$(FAKE_QUIC_READY=0 AURORA_QUIC_WAIT=1 run_wg start 2>&1) || rc=$?
 if [ "${rc:-0}" != 0 ] && printf '%s' "$msg" | grep -q 'quic-udp did not become ready' \
-   && [ ! -e "$TMP/setconf.txt" ] && [ ! -e "$TMP/quic.json" ] && [ ! -e "$TMP/quic.json.ready" ]; then
+   && [ ! -e "$TMP/setconf.txt" ] && [ ! -e "$TMP/quic.json" ] && [ ! -e "$TMP/quic.json.ready" ] \
+   && ! port_busy; then
 	ok "a QUIC ready timeout cleans up and does not apply the WireGuard config"
 else
 	bad "timeout: rc=${rc:-0} msg=$msg setconf=$(cat "$TMP/setconf.txt" 2>/dev/null)"

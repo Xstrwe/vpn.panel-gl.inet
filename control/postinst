@@ -17,6 +17,10 @@ mkdir -p /etc/xray
 mkdir -p /etc/openconnect && chmod 700 /etc/openconnect
 # The OpenConnect client comes from the openconnect package (a dependency); its start
 # script is not enabled here: vpn.sh enables it only when OpenConnect is the active protocol.
+# wg-quic is started only by wireguard-client. Never enable it at boot.
+if [ -x /etc/init.d/wg-quic ]; then
+	/etc/init.d/wg-quic disable >/dev/null 2>&1 || true
+fi
 
 # The backend script moved from /etc/xray/vless.sh to /etc/panel/vpn.sh. The old file belongs
 # to the package (it is not user state and not a conffile) and opkg normally removes it

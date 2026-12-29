@@ -70,7 +70,7 @@ The server may export these comment lines in the WireGuard profile. `vpn.sh` sto
 # Andromeda-QUIC-Secret = replace-me
 ```
 
-If none of those lines are present, WireGuard starts as before. If any line is present, all three must be valid or startup fails. `wireguard-client` then resolves the first peer, writes a mode-600 settings file under `/tmp`, and runs this client under a supervisor that restarts it after the session drops. It waits up to 25 seconds for the readiness file, points that peer at `127.0.0.1:39281`, and caps the interface MTU at 1280. The saved profile, `wg.json`, and `wg.server_ip` keep the real server address.
+If none of those lines are present, WireGuard starts as before. If any line is present, all three must be valid or startup fails. `wireguard-client` then resolves the first peer, writes a mode-600 settings file under `/tmp`, and starts `/etc/init.d/wg-quic`. That procd service runs `quic-udp` with the settings file, respawns it forever after about 3 seconds, and sends stderr to syslog. It is not enabled at boot. `wireguard-client` waits up to 25 seconds for the readiness file, points that peer at `127.0.0.1:39281`, and caps the interface MTU at 1280. Stop waits until the `quic-udp` process is gone and the local port is free, then removes the settings and readiness files. The saved profile, `wg.json`, and `wg.server_ip` keep the real server address.
 
 ## Test trust anchor
 

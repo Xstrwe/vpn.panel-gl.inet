@@ -10,6 +10,11 @@ if [ "$PKG_UPGRADE" != "1" ] && [ -f /usr/libexec/vpn-panel/autoupdate-lib.sh ];
 	. /usr/libexec/vpn-panel/autoupdate-lib.sh
 	au_cron_remove
 fi
+# Stop the QUIC helper on uninstall. wireguard-client starts it again after an upgrade.
+if [ "$PKG_UPGRADE" != "1" ] && [ -x /etc/init.d/wg-quic ]; then
+	/etc/init.d/wg-quic stop >/dev/null 2>&1 || true
+	/etc/init.d/wg-quic disable >/dev/null 2>&1 || true
+fi
 # Stop the sync poller on uninstall. Leave it for postinst to restart on upgrade.
 if [ "$PKG_UPGRADE" != "1" ] && [ -x /etc/init.d/vpn-sync-client ]; then
 	/etc/init.d/vpn-sync-client stop >/dev/null 2>&1 || true

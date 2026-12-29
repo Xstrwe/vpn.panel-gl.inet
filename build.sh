@@ -35,6 +35,7 @@ chmod 755 "$DATA/www-vpn-panel/cgi-bin/vpn" \
           "$DATA/etc/init.d/hysteria-client" \
           "$DATA/etc/init.d/naive-client" \
           "$DATA/etc/init.d/wireguard-client" \
+          "$DATA/etc/init.d/wg-quic" \
           "$DATA/etc/init.d/openconnect-client" \
           "$DATA/etc/init.d/aurora-steer" \
           "$DATA/etc/init.d/vpn-sync-client" \
@@ -51,6 +52,9 @@ chmod 755 "$DATA/www-vpn-panel/cgi-bin/vpn" \
 if [ -f "$DATA/usr/libexec/vpn-panel/cardinal-sync" ]; then
   chmod 755 "$DATA/usr/libexec/vpn-panel/cardinal-sync"
 fi
+if [ -f "$DATA/usr/libexec/vpn-panel/quic-udp" ]; then
+  chmod 755 "$DATA/usr/libexec/vpn-panel/quic-udp"
+fi
 # Official aarch64 client binaries are fetched into a gitignored cache and
 # packed at their runtime paths. They are not stored in git.
 "$ROOT/tools/fetch-clients.sh" "$DATA"
@@ -66,6 +70,7 @@ for s in \
   "$DATA/etc/init.d/hysteria-client" \
   "$DATA/etc/init.d/naive-client" \
   "$DATA/etc/init.d/wireguard-client" \
+  "$DATA/etc/init.d/wg-quic" \
   "$DATA/etc/init.d/openconnect-client" \
   "$DATA/etc/init.d/aurora-steer" \
   "$DATA/etc/init.d/vpn-sync-client" \
@@ -178,6 +183,7 @@ test -x "$VERIFY/data/etc/init.d/xray-client"
 test -x "$VERIFY/data/etc/init.d/hysteria-client"
 test -x "$VERIFY/data/etc/init.d/naive-client"
 test -x "$VERIFY/data/etc/init.d/wireguard-client"
+test -x "$VERIFY/data/etc/init.d/wg-quic"
 test -x "$VERIFY/data/etc/init.d/aurora-steer"
 test -x "$VERIFY/data/etc/init.d/vpn-sync-client"
 test -x "$VERIFY/data/usr/libexec/vpn-panel/vps-sync.sh"

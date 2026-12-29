@@ -1,0 +1,19 @@
+#!/bin/sh /etc/rc.common
+# CONNECT-UDP helper for WireGuard. wireguard-client starts and stops this
+# service. It is not enabled at boot.
+STOP=10
+USE_PROCD=1
+
+QUIC_BIN=${AURORA_QUIC_UDP:-/usr/libexec/vpn-panel/quic-udp}
+QUIC_SETTINGS=${AURORA_QUIC_SETTINGS:-/tmp/aurora-wg-quic.json}
+
+start_service() {
+	[ -s "$QUIC_SETTINGS" ] || { echo "QUIC settings are missing ($QUIC_SETTINGS)" >&2; return 1; }
+	[ -x "$QUIC_BIN" ] || { echo "quic-udp is not installed ($QUIC_BIN)" >&2; return 1; }
+	procd_open_instance
+	procd_set_param command "$QUIC_BIN" "$QUIC_SETTINGS"
+	# threshold, delay seconds, retry count. 0 retries means respawn forever.
+	procd_set_param respawn 3600 3 0
+	procd_set_param stderr 1
+	procd_close_instance
+}
