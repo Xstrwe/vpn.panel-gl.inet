@@ -10,8 +10,16 @@ STOP=11
 WGIF=wg-aurora
 WGTABLE=871
 WGJ=${AURORA_WG_JSON:-/etc/xray/wg.json}
+WGCONF=${AURORA_WG_CONF:-$(dirname "$WGJ")/wg.conf}
 WGCACHE=${AURORA_WG_CACHE:-/etc/xray/wg.resolved}
 WGSIP=${AURORA_WG_SERVER_IP:-/etc/xray/wg.server_ip}
+QUIC_BIN=${AURORA_QUIC_UDP:-/usr/libexec/vpn-panel/quic-udp}
+QUIC_SETTINGS=${AURORA_QUIC_SETTINGS:-/tmp/aurora-wg-quic.json}
+QUIC_READY=${QUIC_SETTINGS}.ready
+QUIC_SUP=${AURORA_QUIC_SUP:-/tmp/aurora-wg-quic.sup}
+QUIC_CHILD=${AURORA_QUIC_CHILD:-/tmp/aurora-wg-quic.pid}
+QUIC_LOCAL_PORT=${AURORA_QUIC_LOCAL_PORT:-39281}
+QUIC_WAIT=${AURORA_QUIC_WAIT:-25}
 # wg-quick applies DNS with resolvconf. OpenWrt uses dnsmasq, so the same
 # effect is done here on start and undone on stop. UCI is not changed.
 WGDNSSTATE=${AURORA_WG_DNS_STATE:-/tmp/aurora-wg-dns.rules}
@@ -174,7 +182,93 @@ wg_dns_up() {
 	return 0
 }
 
+# Comment lines exported by the server. Absent means plain WireGuard.
+# Any one of them present requires all three to be valid.
+wg_quic_value() { # $1 key
+	sed -n "s/^[[:space:]]*#[[:space:]]*$1[[:space:]]*=[[:space:]]*//p" "$WGCONF" 2>/dev/null | head -1 | sed 's/[[:space:]]*$//'
+}
+
+wg_quic_has() { # $1 key
+	grep -q "^[[:space:]]*#[[:space:]]*$1[[:space:]]*=" "$WGCONF" 2>/dev/null
+}
+
+wg_quic_mode() {
+	[ -f "$WGCONF" ] || return 1
+	wg_quic_has Andromeda-QUIC-Port || wg_quic_has Andromeda-QUIC-SNI || wg_quic_has Andromeda-QUIC-Secret
+}
+
+wg_json_escape() {
+	# Escape a value for a JSON string without putting it on a command line.
+	printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g'
+}
+
+wg_quic_stop() {
+	# Drop the settings file first so the supervisor does not start quic-udp again.
+	rm -f "$QUIC_SETTINGS" "$QUIC_READY"
+	if [ -f "$QUIC_CHILD" ]; then
+		_cp=$(cat "$QUIC_CHILD" 2>/dev/null)
+		[ -n "$_cp" ] && kill "$_cp" 2>/dev/null
+	fi
+	if [ -f "$QUIC_SUP" ]; then
+		_sp=$(cat "$QUIC_SUP" 2>/dev/null)
+		[ -n "$_sp" ] && kill "$_sp" 2>/dev/null
+	fi
+	rm -f "$QUIC_SUP" "$QUIC_CHILD" "$QUIC_SETTINGS" "$QUIC_READY"
+	return 0
+}
+
+wg_quic_loop() {
+	while [ -f "$QUIC_SETTINGS" ]; do
+		"$QUIC_BIN" "$QUIC_SETTINGS" >/dev/null 2>&1 &
+		echo $! > "$QUIC_CHILD"
+		wait $! 2>/dev/null
+		[ -f "$QUIC_SETTINGS" ] || break
+		sleep 1
+	done
+}
+
+wg_quic_start() {
+	_qp=$(wg_quic_value Andromeda-QUIC-Port)
+	_qs=$(wg_quic_value Andromeda-QUIC-SNI)
+	_qk=$(wg_quic_value Andromeda-QUIC-Secret)
+	case "$_qp" in ''|*[!0-9]*) wg_fail "Andromeda-QUIC-Port is missing or invalid"; return 1;; esac
+	[ "$_qp" -ge 1 ] && [ "$_qp" -le 65535 ] || { wg_fail "Andromeda-QUIC-Port is missing or invalid"; return 1; }
+	case "$_qs" in ''|*[!A-Za-z0-9.-]*) wg_fail "Andromeda-QUIC-SNI is missing or invalid"; return 1;; esac
+	[ -n "$_qk" ] || { wg_fail "Andromeda-QUIC-Secret is missing or invalid"; return 1; }
+	case "$_qk" in *'
+'*) wg_fail "Andromeda-QUIC-Secret is missing or invalid"; return 1;; esac
+	[ -x "$QUIC_BIN" ] || { wg_fail "quic-udp is not installed ($QUIC_BIN)"; return 1; }
+	_ep=$(jq -r '.settings.peers[0].endpoint // empty' "$WGJ" 2>/dev/null)
+	[ -n "$_ep" ] || { wg_fail "WireGuard peer has no endpoint for QUIC"; return 1; }
+	_resolved=$(wg_resolve "$_ep") || { wg_fail "cannot resolve the WireGuard endpoint $_ep"; return 1; }
+	_ip=${_resolved%:*}
+	_wgport=${_ep##*:}
+	case "$_wgport" in ''|*[!0-9]*) wg_fail "WireGuard endpoint port is invalid"; return 1;; esac
+	wg_quic_stop
+	umask 077
+	{
+		printf '{"server":"%s:%s","sni":"%s","wireguard_port":%s,"local_port":%s,"secret":"' \
+			"$_ip" "$_qp" "$_qs" "$_wgport" "$QUIC_LOCAL_PORT"
+		wg_json_escape "$_qk"
+		printf '"}\n'
+	} > "$QUIC_SETTINGS" || { wg_fail "cannot write the QUIC settings"; return 1; }
+	chmod 600 "$QUIC_SETTINGS" || return 1
+	# Detach stdio so a caller that redirects the init script does not wait for the supervisor.
+	wg_quic_loop </dev/null >/dev/null 2>&1 &
+	echo $! > "$QUIC_SUP"
+	_n=0
+	while [ "$_n" -lt "$QUIC_WAIT" ]; do
+		[ -f "$QUIC_READY" ] && return 0
+		sleep 1
+		_n=$((_n + 1))
+	done
+	wg_quic_stop
+	wg_fail "quic-udp did not become ready"
+	return 1
+}
+
 wg_down() {
+	wg_quic_stop
 	wg_dns_down
 	ip rule del oif "$WGIF" lookup "$WGTABLE" 2>/dev/null
 	ip route flush table "$WGTABLE" 2>/dev/null
@@ -193,6 +287,13 @@ start() {
 		_r=$(wg_resolve "$_ep") || { wg_down; wg_fail "cannot resolve the WireGuard endpoint $_ep"; return 1; }
 		_map=$(printf '%s' "$_map" | jq -c --arg k "$_ep" --arg v "$_r" '. + {($k):$v}')
 	done
+	_quic=0
+	if wg_quic_mode; then
+		wg_quic_start || { wg_down; return 1; }
+		_quic=1
+		_first=$(jq -r '.settings.peers[0].endpoint // empty' "$WGJ")
+		_map=$(printf '%s' "$_map" | jq -c --arg k "$_first" --arg v "127.0.0.1:$QUIC_LOCAL_PORT" '. + {($k):$v}')
+	fi
 	jq -r --argjson m "$_map" '
 		"[Interface]\nPrivateKey = \(.settings.secretKey)\n"
 		+ (if .settings.listenPort then "ListenPort = \(.settings.listenPort)\n" else "" end) +
@@ -207,6 +308,7 @@ start() {
 		ip address add "$_a" dev "$WGIF" 2>/dev/null || true
 	done
 	_mtu=$(jq -r '.settings.mtu // 1420' "$WGJ")
+	[ "$_quic" = 1 ] && [ "$_mtu" -gt 1280 ] && _mtu=1280
 	ip link set dev "$WGIF" mtu "$_mtu" up 2>/dev/null || { wg_down; wg_fail "cannot bring $WGIF up"; return 1; }
 	ip route replace default dev "$WGIF" table "$WGTABLE" 2>/dev/null || { wg_down; wg_fail "cannot add the route (table $WGTABLE)"; return 1; }
 	ip rule add oif "$WGIF" lookup "$WGTABLE" pref "$WGTABLE" 2>/dev/null || { wg_down; wg_fail "cannot add the policy rule: ip-full is required"; return 1; }

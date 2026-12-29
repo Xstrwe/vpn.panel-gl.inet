@@ -1,6 +1,6 @@
 # quic-udp
 
-Standalone CONNECT-UDP client for carrying WireGuard over QUIC. It is not wired into `wireguard-client` or `vpn.sh`.
+CONNECT-UDP client for carrying WireGuard over QUIC. `wireguard-client` starts it when the saved profile contains the QUIC comment lines. `vpn.sh` and the panel are otherwise unchanged.
 
 ## Settings
 
@@ -59,6 +59,18 @@ Datagrams with any other context ID are dropped. A datagram larger than the curr
 ## Local UDP
 
 The client binds `127.0.0.1:<local_port>`. It accepts datagrams only from loopback addresses and remembers the latest sender. Replies from the proxy are sent to that sender, so a restarted WireGuard interface can use a new source port.
+
+## WireGuard profile
+
+The server may export these comment lines in the WireGuard profile. `vpn.sh` stores that profile unchanged in `wg.conf`:
+
+```
+# Andromeda-QUIC-Port = 443
+# Andromeda-QUIC-SNI = vpn.example
+# Andromeda-QUIC-Secret = replace-me
+```
+
+If none of those lines are present, WireGuard starts as before. If any line is present, all three must be valid or startup fails. `wireguard-client` then resolves the first peer, writes a mode-600 settings file under `/tmp`, and runs this client under a supervisor that restarts it after the session drops. It waits up to 25 seconds for the readiness file, points that peer at `127.0.0.1:39281`, and caps the interface MTU at 1280. The saved profile, `wg.json`, and `wg.server_ip` keep the real server address.
 
 ## Test trust anchor
 

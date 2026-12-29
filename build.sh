@@ -270,6 +270,9 @@ fi
 if [ -x "$ROOT/tests/xray-vless.sh" ]; then
   "$ROOT/tests/xray-vless.sh" || { echo "ERROR: Xray VLESS tests failed" >&2; exit 1; }
 fi
+if [ -x "$ROOT/tests/wg-quic.sh" ]; then
+  "$ROOT/tests/wg-quic.sh" || { echo "ERROR: WireGuard QUIC tests failed" >&2; exit 1; }
+fi
 
 echo "Built $FEED/$IPK_NAME"
 echo "Size: $SIZE"
