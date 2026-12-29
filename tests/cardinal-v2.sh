@@ -315,6 +315,222 @@ esac
 EOF
 chmod 755 "$TMP/vpn.sh"
 
+# --- a closed tunnel after ack still releases and starts the next protocol ---
+: > "$TMP/vpn.log"
+echo naive > "$D/proto"
+rm -f "$D/cardinal.released" "$CARDINAL_MOCK_STATE"
+CARDINAL_MOCK_CLOSE_AFTER_ACK=1 CARDINAL_MOCK_BIND=127.0.0.1:$PORT CARDINAL_MOCK_TOKEN=$TOKEN \
+CARDINAL_MOCK_ACTIVE=naive CARDINAL_MOCK_NEXT=vless CARDINAL_MOCK_EPOCH=51 \
+CARDINAL_MOCK_SOCKS=127.0.0.1:$SOCKS CARDINAL_MOCK_INTUNNEL=127.0.0.1:$PORT \
+	"$BIN" mock-server >"$TMP/mock-close-ack.err" 2>&1 &
+MOCK_PID=$!
+sleep 0.3
+CARDINAL_IDLE_SECS=2 "$BIN" daemon >"$TMP/daemon-close-ack.log" 2>&1 &
+DAEMON_PID=$!
+i=0
+while [ $i -lt 40 ]; do
+	grep -q '^switched vless' "$TMP/vpn.log" && break
+	i=$((i+1)); sleep 0.2
+done
+kill "$DAEMON_PID" 2>/dev/null || true
+wait "$DAEMON_PID" 2>/dev/null || true
+if grep -q '^release' "$TMP/vpn.log" && grep -q '^switched vless' "$TMP/vpn.log" \
+   && [ "$(cat "$D/proto")" = vless ]; then
+	ok "a closed tunnel after ack still releases and starts the next protocol"
+else
+	bad "close after ack: proto=$(cat "$D/proto") log=$(tr '\n' ';' < "$TMP/vpn.log")"
+fi
+kill "$MOCK_PID" 2>/dev/null || true
+MOCK_PID=
+sleep 0.2
+
+# --- a failed in-tunnel reconnect waits on fallback while the switch is still open ---
+: > "$TMP/vpn.log"
+: > "$TMP/mock-wait-switch.log"
+echo vless > "$D/proto"
+rm -f "$D/cardinal.released" "$CARDINAL_MOCK_STATE"
+cat > "$TMP/vpn.sh" <<EOF
+#!/bin/sh
+D="$D"
+log="$TMP/vpn.log"
+echo "\$*" >> "\$log"
+proto=\$(cat "\$D/proto" 2>/dev/null || echo vless)
+case "\$1" in
+  status) echo inst_xray=1; echo inst_hysteria=1; echo inst_naive=1; echo active_up=1; echo proto=\$proto ;;
+  health) echo ok ;;
+  release) echo release >> "\$log" ;;
+  cardinal-proto)
+    echo "\$2" > "\$D/proto"
+    rm -f "\$D/cardinal.released"
+    echo switched "\$2" >> "\$log"
+    ;;
+  cardinal-launch) echo launch "\$2" >> "\$log" ;;
+esac
+EOF
+chmod 755 "$TMP/vpn.sh"
+CARDINAL_MOCK_NO_COMMIT=1 CARDINAL_MOCK_REFUSE_AFTER_ACK=1 CARDINAL_MOCK_LOG=$TMP/mock-wait-switch.log \
+CARDINAL_MOCK_BIND=127.0.0.1:$PORT CARDINAL_MOCK_TOKEN=$TOKEN CARDINAL_MOCK_ACTIVE=vless \
+CARDINAL_MOCK_NEXT=hysteria2 CARDINAL_MOCK_EPOCH=52 CARDINAL_MOCK_SOCKS=127.0.0.1:$SOCKS \
+CARDINAL_MOCK_INTUNNEL=127.0.0.1:$PORT \
+	"$BIN" mock-server >"$TMP/mock-wait-switch.err" 2>&1 &
+MOCK_PID=$!
+CARDINAL_MOCK_NO_COMMIT=1 CARDINAL_MOCK_TLS=1 CARDINAL_MOCK_CERT="$TMP/cert.pem" \
+CARDINAL_MOCK_KEY="$TMP/key.pem" CARDINAL_MOCK_LOG=$TMP/mock-wait-switch.log \
+CARDINAL_MOCK_BIND=127.0.0.1:$FALL CARDINAL_MOCK_TOKEN=$TOKEN CARDINAL_MOCK_ACTIVE=vless \
+CARDINAL_MOCK_NEXT=hysteria2 CARDINAL_MOCK_EPOCH=52 CARDINAL_MOCK_INTUNNEL=127.0.0.1:$PORT \
+	"$BIN" mock-server >"$TMP/tls-wait-switch.err" 2>&1 &
+TLS_PID=$!
+sleep 0.3
+CARDINAL_IDLE_SECS=2 "$BIN" daemon >"$TMP/daemon-wait-switch.log" 2>&1 &
+DAEMON_PID=$!
+i=0
+while [ $i -lt 40 ]; do
+	grep -q '^session fallback$' "$TMP/mock-wait-switch.log" && break
+	i=$((i+1)); sleep 0.2
+done
+sleep 0.6
+kill "$DAEMON_PID" 2>/dev/null || true
+wait "$DAEMON_PID" 2>/dev/null || true
+if grep -q '^switched hy2' "$TMP/vpn.log" && grep -q '^session fallback$' "$TMP/mock-wait-switch.log" \
+   && ! grep -q '^failure ' "$TMP/mock-wait-switch.log" && ! grep -q '^launch ' "$TMP/vpn.log"; then
+	ok "a failed reconnect stays on fallback while Cardinal is still proposing"
+else
+	bad "wait switch: log=$(tr '\n' ';' < "$TMP/vpn.log") mock=$(tr '\n' ';' < "$TMP/mock-wait-switch.log")"
+fi
+kill "$TLS_PID" "$MOCK_PID" 2>/dev/null || true
+TLS_PID=
+MOCK_PID=
+sleep 0.2
+
+# --- a failed reconnect starts the failure cycle only after the switch is committed ---
+: > "$TMP/vpn.log"
+: > "$TMP/mock-commit-fail.log"
+echo vless > "$D/proto"
+rm -f "$D/cardinal.released" "$CARDINAL_MOCK_STATE"
+CARDINAL_MOCK_REFUSE_AFTER_ACK=1 CARDINAL_MOCK_LOG=$TMP/mock-commit-fail.log \
+CARDINAL_MOCK_BIND=127.0.0.1:$PORT CARDINAL_MOCK_TOKEN=$TOKEN CARDINAL_MOCK_ACTIVE=vless \
+CARDINAL_MOCK_NEXT=hysteria2 CARDINAL_MOCK_EPOCH=53 CARDINAL_MOCK_SOCKS=127.0.0.1:$SOCKS \
+CARDINAL_MOCK_INTUNNEL=127.0.0.1:$PORT \
+	"$BIN" mock-server >"$TMP/mock-commit-fail.err" 2>&1 &
+MOCK_PID=$!
+CARDINAL_MOCK_TLS=1 CARDINAL_MOCK_CERT="$TMP/cert.pem" CARDINAL_MOCK_KEY="$TMP/key.pem" \
+CARDINAL_MOCK_LOG=$TMP/mock-commit-fail.log CARDINAL_MOCK_BIND=127.0.0.1:$FALL \
+CARDINAL_MOCK_TOKEN=$TOKEN CARDINAL_MOCK_ACTIVE=hysteria2 CARDINAL_MOCK_EPOCH=53 \
+CARDINAL_MOCK_INTUNNEL=127.0.0.1:$PORT \
+	"$BIN" mock-server >"$TMP/tls-commit-fail.err" 2>&1 &
+TLS_PID=$!
+sleep 0.3
+CARDINAL_IDLE_SECS=2 "$BIN" daemon >"$TMP/daemon-commit-fail.log" 2>&1 &
+DAEMON_PID=$!
+i=0
+while [ $i -lt 40 ]; do
+	grep -q '^failure ' "$TMP/mock-commit-fail.log" && break
+	i=$((i+1)); sleep 0.2
+done
+kill "$DAEMON_PID" 2>/dev/null || true
+wait "$DAEMON_PID" 2>/dev/null || true
+if grep -q '^failure 53 hysteria2 ' "$TMP/mock-commit-fail.log" && grep -q '^launch ' "$TMP/vpn.log"; then
+	ok "a failed reconnect starts the failure cycle after Cardinal committed the switch"
+else
+	bad "commit fail: log=$(tr '\n' ';' < "$TMP/vpn.log") mock=$(tr '\n' ';' < "$TMP/mock-commit-fail.log")"
+fi
+kill "$TLS_PID" "$MOCK_PID" 2>/dev/null || true
+TLS_PID=
+MOCK_PID=
+sleep 0.2
+
+# --- a replacement proposal for the same epoch is not treated as already acknowledged ---
+: > "$TMP/vpn.log"
+echo vless > "$D/proto"
+rm -f "$D/cardinal.released" "$CARDINAL_MOCK_STATE"
+cat > "$TMP/vpn.sh" <<EOF
+#!/bin/sh
+D="$D"
+log="$TMP/vpn.log"
+echo "\$*" >> "\$log"
+proto=\$(cat "\$D/proto" 2>/dev/null || echo vless)
+case "\$1" in
+  status)
+    echo running=1
+    echo hysteria=0
+    echo naive=1
+    echo inst_xray=1
+    echo inst_hysteria=1
+    echo inst_naive=1
+    echo active_up=1
+    echo proto=\$proto
+    ;;
+  health) echo ok ;;
+  release) echo release >> "\$log" ;;
+  cardinal-proto)
+    echo "\$2" > "\$D/proto"
+    rm -f "\$D/cardinal.released"
+    echo switched "\$2" >> "\$log"
+    ;;
+esac
+EOF
+chmod 755 "$TMP/vpn.sh"
+CARDINAL_MOCK_REPLACE_NEXT=naive CARDINAL_MOCK_BIND=127.0.0.1:$PORT CARDINAL_MOCK_TOKEN=$TOKEN \
+CARDINAL_MOCK_ACTIVE=vless CARDINAL_MOCK_NEXT=hysteria2 CARDINAL_MOCK_EPOCH=54 \
+CARDINAL_MOCK_SOCKS=127.0.0.1:$SOCKS CARDINAL_MOCK_INTUNNEL=127.0.0.1:$PORT \
+	"$BIN" mock-server >"$TMP/mock-replace.err" 2>&1 &
+MOCK_PID=$!
+sleep 0.3
+CARDINAL_IDLE_SECS=2 "$BIN" daemon >"$TMP/daemon-replace.log" 2>&1 &
+DAEMON_PID=$!
+i=0
+while [ $i -lt 40 ]; do
+	grep -q '^switched naive' "$TMP/vpn.log" && break
+	i=$((i+1)); sleep 0.2
+done
+kill "$DAEMON_PID" 2>/dev/null || true
+wait "$DAEMON_PID" 2>/dev/null || true
+if grep -q '^switched hy2' "$TMP/vpn.log" && grep -q '^switched naive' "$TMP/vpn.log" \
+   && [ "$(cat "$D/proto")" = naive ]; then
+	ok "a replacement proposal for the same epoch starts the new next protocol"
+else
+	bad "replace propose: proto=$(cat "$D/proto") log=$(tr '\n' ';' < "$TMP/vpn.log")"
+fi
+kill "$MOCK_PID" 2>/dev/null || true
+MOCK_PID=
+sleep 0.2
+cat > "$TMP/vpn.sh" <<EOF
+#!/bin/sh
+D="$D"
+log="$TMP/vpn.log"
+echo "\$*" >> "\$log"
+proto=\$(cat "\$D/proto" 2>/dev/null || echo naive)
+case "\$1" in
+  status)
+    echo running=1
+    echo hysteria=0
+    echo naive=1
+    echo openconnect=0
+    echo inst_xray=1
+    echo inst_hysteria=1
+    echo inst_naive=1
+    echo inst_openconnect=1
+    echo inst_wireguard=1
+    echo oc_conf=1
+    echo wg_conf=1
+    echo active_up=1
+    echo proto=\$proto
+    ;;
+  health) echo ok ;;
+  release) echo release >> "\$log" ;;
+  cardinal-proto)
+    echo "\$2" > "\$D/proto"
+    rm -f "\$D/cardinal.released"
+    echo switched "\$2" >> "\$log"
+    ;;
+  proto)
+    echo "\$2" > "\$D/proto"
+    echo switched "\$2" >> "\$log"
+    ;;
+esac
+EOF
+chmod 755 "$TMP/vpn.sh"
+
 # --- TLS 1.3 fallback when the tunnel is down ---
 echo naive > "$D/proto"
 rm -f "$D/cardinal.released"
@@ -626,15 +842,16 @@ MOCK_PID=
 echo vless > "$D/proto"
 rm -f "$D/cardinal.released"
 : > "$TMP/vpn.log"
+: > "$TMP/mock-prop.log"
 rm -f "$CARDINAL_MOCK_STATE"
-CARDINAL_MOCK_NO_COMMIT=1 CARDINAL_MOCK_BIND=127.0.0.1:$PORT CARDINAL_MOCK_TOKEN=$TOKEN \
-CARDINAL_MOCK_ACTIVE=vless CARDINAL_MOCK_NEXT=hysteria2 CARDINAL_MOCK_EPOCH=7 CARDINAL_MOCK_WAIT=1 \
-CARDINAL_MOCK_SOCKS=127.0.0.1:$SOCKS \
-	"$BIN" mock-server >"$TMP/mock-prop.log" 2>&1 &
+CARDINAL_MOCK_NO_COMMIT=1 CARDINAL_MOCK_LOG=$TMP/mock-prop.log CARDINAL_MOCK_BIND=127.0.0.1:$PORT \
+CARDINAL_MOCK_TOKEN=$TOKEN CARDINAL_MOCK_ACTIVE=vless CARDINAL_MOCK_NEXT=hysteria2 \
+CARDINAL_MOCK_EPOCH=7 CARDINAL_MOCK_WAIT=1 CARDINAL_MOCK_SOCKS=127.0.0.1:$SOCKS \
+	"$BIN" mock-server >"$TMP/mock-prop.err" 2>&1 &
 MOCK_PID=$!
 sleep 0.3
 CARDINAL_MOCK_NO_COMMIT=1 CARDINAL_MOCK_TLS=1 CARDINAL_MOCK_CERT="$TMP/cert.pem" CARDINAL_MOCK_KEY="$TMP/key.pem" \
-CARDINAL_MOCK_BIND=127.0.0.1:$FALL CARDINAL_MOCK_TOKEN=$TOKEN \
+CARDINAL_MOCK_LOG=$TMP/mock-prop.log CARDINAL_MOCK_BIND=127.0.0.1:$FALL CARDINAL_MOCK_TOKEN=$TOKEN \
 CARDINAL_MOCK_ACTIVE=vless CARDINAL_MOCK_NEXT=hysteria2 CARDINAL_MOCK_EPOCH=7 \
 	"$BIN" mock-server >"$TMP/tls-prop.log" 2>&1 &
 TLS_PID=$!
@@ -646,14 +863,19 @@ while [ $i -lt 30 ]; do
 	grep -q '^switched hy2' "$TMP/vpn.log" && break
 	i=$((i+1)); sleep 0.2
 done
+sleep 0.6
 kill "$DAEMON_PID" 2>/dev/null || true
 wait "$DAEMON_PID" 2>/dev/null || true
 kill "$TLS_PID" 2>/dev/null || true
 TLS_PID=
-if [ "$(cat "$D/proto")" = hy2 ] && grep -q '^switched hy2' "$TMP/vpn.log"; then
+ack_line=$(grep -n '^ack tunnel ' "$TMP/mock-prop.log" | head -1 | cut -d: -f1)
+repropose=$(awk -v a="$ack_line" 'NR>a && /^propose / { n++ } END { print n+0 }' "$TMP/mock-prop.log")
+if [ "$(cat "$D/proto")" = hy2 ] && grep -q '^switched hy2' "$TMP/vpn.log" \
+   && [ -n "$ack_line" ] && [ "$repropose" -eq 0 ] \
+   && grep -q '"phase":"proposing"' "$STATUS"; then
 	ok "an uncommitted proposal starts the next protocol"
 else
-	bad "proposal switch: proto=$(cat "$D/proto") log=$(tr '\n' ';' < "$TMP/vpn.log")"
+	bad "proposal switch: proto=$(cat "$D/proto") repropose=$repropose log=$(tr '\n' ';' < "$TMP/vpn.log") mock=$(tr '\n' ';' < "$TMP/mock-prop.log") st=$(cat "$STATUS" 2>/dev/null)"
 fi
 kill "$MOCK_PID" 2>/dev/null || true
 MOCK_PID=

@@ -102,6 +102,7 @@ fn main() {
                     })
                 },
                 commit_delay_ms: 50,
+                acked: std::collections::HashSet::new(),
             };
             if let Ok(socks) = env::var("CARDINAL_MOCK_SOCKS") {
                 let target = bind.clone();

@@ -1113,7 +1113,7 @@ fn open_session(cfg: &Config, timeout: Duration) -> io::Result<Session> {
         maybe_learn_tunnel_addr(cfg, &local);
         match open_tunnel_session(cfg, &local, "", timeout) {
             Ok(sess) => return Ok(sess),
-            Err(e) if health_ok(cfg) => return Err(e),
+            Err(e) if health_ok_fresh(cfg) => return Err(e),
             Err(_) => {}
         }
     }
@@ -1179,15 +1179,21 @@ fn confirm_once(
     Some(state)
 }
 
-fn flush_ack(cfg: &Config, sess: &mut Session) -> io::Result<()> {
-    write_frame(
+fn flush_ack(cfg: &Config, sess: &mut Session, idle: Duration) -> io::Result<()> {
+    sess.stream.set_read_timeout(idle);
+    if write_frame(
         &mut sess.stream,
         &sess.keys.c2s,
         &mut sess.frames,
         &Message::GetState {
             client: cfg.client_name.clone(),
         },
-    )?;
+    )
+    .is_err()
+    {
+        // The old tunnel may already be gone. The ack was written, so release.
+        return Ok(());
+    }
     loop {
         match read_frame_buf(
             &mut sess.stream,
@@ -1243,12 +1249,54 @@ fn reconnect_proposed(
     false
 }
 
+fn follow_fallback_state(
+    cfg: &Config,
+    sess: &mut Session,
+    next_protocol: &str,
+    attempted: &mut Option<Attempt>,
+    idle: Duration,
+) -> io::Result<bool> {
+    let mut next = open_fallback(cfg, Duration::from_secs(8))?;
+    next.stream.set_timeouts(idle);
+    write_frame(
+        &mut next.stream,
+        &next.keys.c2s,
+        &mut next.frames,
+        &Message::GetState {
+            client: cfg.client_name.clone(),
+        },
+    )?;
+    let state = loop {
+        match read_frame_buf(
+            &mut next.stream,
+            &next.keys.s2c,
+            &mut next.frames,
+            &mut next.rx,
+        ) {
+            Ok(Message::State(s)) => break s,
+            Ok(_) => {}
+            Err(e) => return Err(e),
+        }
+    };
+    *sess = next;
+    apply_state(cfg, &state, sess.via, "");
+    if switch_pending(&state.phase) {
+        return Ok(true);
+    }
+    if state.active_protocol == next_protocol {
+        return Ok(false);
+    }
+    let _ = reconcile_committed(cfg, sess, &state, attempted, idle);
+    Ok(true)
+}
+
 fn handle_propose(
     cfg: &Config,
     sess: &mut Session,
     p: &ProposeMsg,
     released_epoch: &mut Option<u64>,
-    acked_epoch: &mut Option<u64>,
+    acked: &mut Option<(u64, String)>,
+    attempted: &mut Option<Attempt>,
     idle: Duration,
     start_now: bool,
 ) -> io::Result<bool> {
@@ -1273,7 +1321,7 @@ fn handle_propose(
             p.wait_seconds,
             sess.via,
         );
-        return Ok(true);
+        return Ok(false);
     };
     if !target_ready(cfg, local) {
         write_status(
@@ -1293,12 +1341,15 @@ fn handle_propose(
     if released_epoch.map(|e| p.epoch < e).unwrap_or(false) {
         *released_epoch = None;
     }
-    if acked_epoch.map(|e| p.epoch < e).unwrap_or(false) {
-        *acked_epoch = None;
+    if acked.as_ref().map(|(e, _)| p.epoch < *e).unwrap_or(false) {
+        *acked = None;
     }
-    let already_acked = *acked_epoch == Some(p.epoch);
+    let already_acked = acked
+        .as_ref()
+        .map(|(e, next)| *e == p.epoch && next == &p.next_protocol)
+        .unwrap_or(false);
     send_ack(cfg, sess, p.epoch)?;
-    *acked_epoch = Some(p.epoch);
+    *acked = Some((p.epoch, p.next_protocol.clone()));
     write_status(
         cfg,
         true,
@@ -1314,7 +1365,7 @@ fn handle_propose(
     if already_acked || !start_now {
         return Ok(true);
     }
-    flush_ack(cfg, sess)?;
+    flush_ack(cfg, sess, idle)?;
     let released = release_vpn(cfg);
     mark_released(cfg);
     if !released {
@@ -1326,7 +1377,7 @@ fn handle_propose(
     }
     let _ = release_vpn(cfg);
     mark_released(cfg);
-    Ok(false)
+    follow_fallback_state(cfg, sess, &p.next_protocol, attempted, idle)
 }
 
 fn learn_addr_from_fallback(cfg: &Config) {
@@ -1711,7 +1762,7 @@ fn session_loop(
     stay_for_switch: bool,
     attempted: &mut Option<Attempt>,
     released_epoch: &mut Option<u64>,
-    acked_epoch: &mut Option<u64>,
+    acked: &mut Option<(u64, String)>,
     cycle: &mut FailureCycle,
 ) -> io::Result<StateMsg> {
     write_frame(
@@ -1804,8 +1855,8 @@ fn session_loop(
                     if released_epoch.map(|e| s.epoch < e).unwrap_or(false) {
                         *released_epoch = None;
                     }
-                    if acked_epoch.map(|e| s.epoch < e).unwrap_or(false) {
-                        *acked_epoch = None;
+                    if acked.as_ref().map(|(e, _)| s.epoch < *e).unwrap_or(false) {
+                        *acked = None;
                     }
                     let settled = matches!(s.phase.as_str(), "confirming" | "switched" | "idle");
                     let accepted_prev = cycle.waiting
@@ -1893,7 +1944,7 @@ fn session_loop(
                         && (s.phase == "idle" || s.phase == "switched")
                     {
                         *released_epoch = None;
-                        *acked_epoch = None;
+                        *acked = None;
                     }
                     let local = remote_proto(&proto);
                     if cycle.exhausted
@@ -1959,7 +2010,8 @@ fn session_loop(
                             &mut sess,
                             &p,
                             released_epoch,
-                            acked_epoch,
+                            acked,
+                            attempted,
                             idle,
                             false,
                         )?;
@@ -1969,7 +2021,8 @@ fn session_loop(
                             &mut sess,
                             &p,
                             released_epoch,
-                            acked_epoch,
+                            acked,
+                            attempted,
                             idle,
                             true,
                         )?;
@@ -2167,7 +2220,7 @@ pub fn peek_or_poll(once_timeout: Duration, stay_for_switch: bool) -> i32 {
     }
     let mut attempted = None;
     let mut released_epoch = None;
-    let mut acked_epoch = None;
+    let mut acked = None;
     let mut cycle = FailureCycle::default();
     match open_session(&cfg, once_timeout).and_then(|s| {
         session_loop(
@@ -2177,7 +2230,7 @@ pub fn peek_or_poll(once_timeout: Duration, stay_for_switch: bool) -> i32 {
             stay_for_switch,
             &mut attempted,
             &mut released_epoch,
-            &mut acked_epoch,
+            &mut acked,
             &mut cycle,
         )
     }) {
@@ -2211,7 +2264,7 @@ pub fn daemon() -> i32 {
     let mut backoff = 1u64;
     let mut attempted = None;
     let mut released_epoch = None;
-    let mut acked_epoch = None;
+    let mut acked = None;
     let mut cycle = FailureCycle::default();
     loop {
         let cfg = Config::load();
@@ -2235,7 +2288,7 @@ pub fn daemon() -> i32 {
                 true,
                 &mut attempted,
                 &mut released_epoch,
-                &mut acked_epoch,
+                &mut acked,
                 &mut cycle,
             )
         }) {

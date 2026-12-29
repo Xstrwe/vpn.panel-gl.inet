@@ -1,8 +1,10 @@
 use crate::proto::{
     read_frame, server_handshake, write_frame, CommitMsg, Message, ProposeMsg, StateMsg,
 };
+use std::collections::HashSet;
 use std::io::{self, Read, Write};
 use std::net::{TcpListener, TcpStream};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
@@ -14,6 +16,7 @@ pub struct MockPlan {
     pub propose: Option<ProposeMsg>,
     pub commit: Option<CommitMsg>,
     pub commit_delay_ms: u64,
+    pub acked: HashSet<String>,
 }
 
 fn hold_silent() -> bool {
@@ -38,7 +41,48 @@ fn mock_log_line(line: &str) {
     }
 }
 
-fn accept_ack(plan: &Arc<Mutex<MockPlan>>) -> Option<CommitMsg> {
+fn refuse_after_ack() -> &'static AtomicBool {
+    static FLAG: AtomicBool = AtomicBool::new(false);
+    &FLAG
+}
+
+fn should_propose(plan: &Arc<Mutex<MockPlan>>, client: &str) -> Option<ProposeMsg> {
+    let plan = plan.lock().unwrap();
+    let propose = plan.propose.clone()?;
+    if plan.acked.contains(client) {
+        None
+    } else {
+        Some(propose)
+    }
+}
+
+fn accept_ack(plan: &Arc<Mutex<MockPlan>>, client: &str) -> Option<CommitMsg> {
+    {
+        let mut plan = plan.lock().unwrap();
+        plan.acked.insert(client.to_string());
+    }
+    if std::env::var("CARDINAL_MOCK_REFUSE_AFTER_ACK")
+        .ok()
+        .as_deref()
+        == Some("1")
+    {
+        refuse_after_ack().store(true, Ordering::SeqCst);
+    }
+    if let Ok(next) = std::env::var("CARDINAL_MOCK_REPLACE_NEXT") {
+        if !next.is_empty() {
+            let mut plan = plan.lock().unwrap();
+            if let Some(mut p) = plan.propose.clone() {
+                if p.next_protocol != next {
+                    p.current_protocol = p.next_protocol.clone();
+                    p.next_protocol = next;
+                    plan.propose = Some(p);
+                    plan.acked.clear();
+                    plan.commit = None;
+                    return None;
+                }
+            }
+        }
+    }
     let commit = plan.lock().unwrap().commit.clone();
     if let Some(c) = commit.clone() {
         {
@@ -56,16 +100,6 @@ fn accept_ack(plan: &Arc<Mutex<MockPlan>>) -> Option<CommitMsg> {
         }
         Some(c)
     } else {
-        let mut plan = plan.lock().unwrap();
-        if let Some(p) = plan.propose.clone() {
-            plan.state.active_protocol = p.next_protocol.clone();
-            plan.state.phase = "confirming".into();
-            plan.state.next_protocol.clear();
-            plan.propose = None;
-            if let Ok(path) = std::env::var("CARDINAL_MOCK_STATE") {
-                let _ = std::fs::write(path, format!("{}\n", p.next_protocol));
-            }
-        }
         None
     }
 }
@@ -184,8 +218,8 @@ fn handle(
                 if std::env::var("CARDINAL_MOCK_DROP").ok().as_deref() == Some("1") {
                     return;
                 }
-                let propose = plan.lock().unwrap().propose.clone();
-                if let Some(p) = propose {
+                if let Some(p) = should_propose(&plan, &client) {
+                    mock_log_line(&format!("propose {} {}", mock_via(), p.next_protocol));
                     let _ = write_frame(&mut stream, &keys.s2c, &mut frames, &Message::Propose(p));
                 }
                 if let Ok(protocol) = std::env::var("CARDINAL_MOCK_POLL") {
@@ -222,11 +256,18 @@ fn handle(
                 log.lock().unwrap().push(format!("ack {epoch} {client}"));
                 mock_log_line(&format!("ack {} {epoch} {client}", mock_via()));
                 let delay = plan.lock().unwrap().commit_delay_ms;
-                if let Some(c) = accept_ack(&plan) {
+                if let Some(c) = accept_ack(&plan, &client) {
                     if delay > 0 {
                         thread::sleep(Duration::from_millis(delay));
                     }
                     let _ = write_frame(&mut stream, &keys.s2c, &mut frames, &Message::Commit(c));
+                }
+                if std::env::var("CARDINAL_MOCK_CLOSE_AFTER_ACK")
+                    .ok()
+                    .as_deref()
+                    == Some("1")
+                {
+                    return;
                 }
             }
             Message::ReportFailure(r) => {
@@ -359,8 +400,8 @@ fn handle_stream<S: Read + Write>(
                 if std::env::var("CARDINAL_MOCK_DROP").ok().as_deref() == Some("1") {
                     return;
                 }
-                let propose = plan.lock().unwrap().propose.clone();
-                if let Some(p) = propose {
+                if let Some(p) = should_propose(&plan, &client) {
+                    mock_log_line(&format!("propose {} {}", mock_via(), p.next_protocol));
                     let _ = write_frame(stream, &keys.s2c, &mut frames, &Message::Propose(p));
                 }
                 if let Ok(protocol) = std::env::var("CARDINAL_MOCK_POLL") {
@@ -392,11 +433,18 @@ fn handle_stream<S: Read + Write>(
                 log.lock().unwrap().push(format!("ack {epoch} {client}"));
                 mock_log_line(&format!("ack {} {epoch} {client}", mock_via()));
                 let delay = plan.lock().unwrap().commit_delay_ms;
-                if let Some(c) = accept_ack(&plan) {
+                if let Some(c) = accept_ack(&plan, &client) {
                     if delay > 0 {
                         thread::sleep(Duration::from_millis(delay));
                     }
                     let _ = write_frame(stream, &keys.s2c, &mut frames, &Message::Commit(c));
+                }
+                if std::env::var("CARDINAL_MOCK_CLOSE_AFTER_ACK")
+                    .ok()
+                    .as_deref()
+                    == Some("1")
+                {
+                    return;
                 }
             }
             Message::ReportFailure(r) => {
@@ -439,6 +487,9 @@ pub fn serve_plain(bind: &str, plan: MockPlan, log: Arc<Mutex<Vec<String>>>) -> 
     let plan = Arc::new(Mutex::new(plan));
     for conn in listener.incoming() {
         let stream = conn?;
+        if refuse_after_ack().load(Ordering::SeqCst) {
+            continue;
+        }
         let plan = plan.clone();
         let log = log.clone();
         thread::spawn(move || handle(stream, psk, plan, log));
