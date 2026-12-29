@@ -871,6 +871,7 @@ fn handle_propose(
     sess: &mut Session,
     p: &ProposeMsg,
     released_epoch: &mut Option<u64>,
+    acked_epoch: &mut Option<u64>,
     idle: Duration,
 ) -> io::Result<()> {
     remember_addr(cfg, local_proto(&p.current_protocol).unwrap_or(""), &p.in_tunnel_address);
@@ -910,6 +911,10 @@ fn handle_propose(
     if released_epoch.map(|e| p.epoch < e).unwrap_or(false) {
         *released_epoch = None;
     }
+    if acked_epoch.map(|e| p.epoch < e).unwrap_or(false) {
+        *acked_epoch = None;
+    }
+    let already_acked = *released_epoch == Some(p.epoch) && *acked_epoch == Some(p.epoch);
     if *released_epoch != Some(p.epoch) {
         let released = release_vpn(cfg);
         // A partial release still leaves services down. Record that so the
@@ -925,6 +930,7 @@ fn handle_propose(
         open_fresh_fallback(cfg, sess, idle)?;
     }
     send_ack(cfg, sess, p.epoch)?;
+    *acked_epoch = Some(p.epoch);
     write_status(
         cfg,
         true,
@@ -937,11 +943,16 @@ fn handle_propose(
         p.wait_seconds,
         sess.via,
     );
+    // A redelivered proposal that was already released and acked is acknowledged
+    // again, but the early start is not repeated. Confirmation waits for
+    // CommitSwitch or a confirming State and that message's in_tunnel_address.
+    if already_acked {
+        return Ok(());
+    }
     // Start immediately. A failure here is not a committed attempt: CommitSwitch
     // or a confirming State tries again once the server has committed.
     if switch_proto(cfg, local) && health_ok_fresh(cfg) {
         set_blocked(cfg, false);
-        let _ = confirm_once(cfg, sess, local, &p.in_tunnel_address, idle);
     } else {
         let _ = release_vpn(cfg);
         mark_released(cfg);
@@ -1282,6 +1293,7 @@ fn session_loop(
     stay_for_switch: bool,
     attempted: &mut Option<Attempt>,
     released_epoch: &mut Option<u64>,
+    acked_epoch: &mut Option<u64>,
 ) -> io::Result<StateMsg> {
     write_frame(
         &mut sess.stream,
@@ -1348,6 +1360,9 @@ fn session_loop(
                     if released_epoch.map(|e| s.epoch < e).unwrap_or(false) {
                         *released_epoch = None;
                     }
+                    if acked_epoch.map(|e| s.epoch < e).unwrap_or(false) {
+                        *acked_epoch = None;
+                    }
                     let failed = reconcile_committed(cfg, &mut sess, &s, attempted, idle);
                     if failed {
                         // Activation failed. Drop this session and follow State on fallback.
@@ -1369,6 +1384,7 @@ fn session_loop(
                         && (s.phase == "idle" || s.phase == "switched")
                     {
                         *released_epoch = None;
+                        *acked_epoch = None;
                     }
                     let local = remote_proto(&proto);
                     if attempted.as_ref() == Some(&attempt_of(&s))
@@ -1402,7 +1418,7 @@ fn session_loop(
                 probe_outstanding = false;
                 // One-shot peek/poll only reads state. The daemon carries a switch through.
                 if !once {
-                    handle_propose(cfg, &mut sess, &p, released_epoch, idle)?;
+                    handle_propose(cfg, &mut sess, &p, released_epoch, acked_epoch, idle)?;
                 }
                 if once && !stay_for_switch {
                     return Ok(last);
@@ -1519,6 +1535,7 @@ pub fn peek_or_poll(once_timeout: Duration, stay_for_switch: bool) -> i32 {
     }
     let mut attempted = None;
     let mut released_epoch = None;
+    let mut acked_epoch = None;
     match open_session(&cfg, once_timeout).and_then(|s| {
         session_loop(
             &cfg,
@@ -1527,6 +1544,7 @@ pub fn peek_or_poll(once_timeout: Duration, stay_for_switch: bool) -> i32 {
             stay_for_switch,
             &mut attempted,
             &mut released_epoch,
+            &mut acked_epoch,
         )
     }) {
         Ok(_) => 0,
@@ -1559,6 +1577,7 @@ pub fn daemon() -> i32 {
     let mut backoff = 1u64;
     let mut attempted = None;
     let mut released_epoch = None;
+    let mut acked_epoch = None;
     loop {
         let cfg = Config::load();
         if cfg.panel_dir.join("cardinal-retry").exists() {
@@ -1577,6 +1596,7 @@ pub fn daemon() -> i32 {
                 true,
                 &mut attempted,
                 &mut released_epoch,
+                &mut acked_epoch,
             )
         }) {
             Ok(_) => backoff = 1,
