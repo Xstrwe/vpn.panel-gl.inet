@@ -20,6 +20,56 @@ fn hold_silent() -> bool {
     std::env::var("CARDINAL_MOCK_HOLD").ok().as_deref() == Some("1")
 }
 
+fn mock_via() -> &'static str {
+    if std::env::var("CARDINAL_MOCK_TLS").ok().as_deref() == Some("1") {
+        "fallback"
+    } else {
+        "tunnel"
+    }
+}
+
+fn mock_log_line(line: &str) {
+    if let Ok(path) = std::env::var("CARDINAL_MOCK_LOG") {
+        let _ = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+            .and_then(|mut f| writeln!(f, "{line}"));
+    }
+}
+
+fn accept_ack(plan: &Arc<Mutex<MockPlan>>) -> Option<CommitMsg> {
+    let commit = plan.lock().unwrap().commit.clone();
+    if let Some(c) = commit.clone() {
+        {
+            let mut plan = plan.lock().unwrap();
+            plan.state.active_protocol = c.next_protocol.clone();
+            plan.state.phase = "confirming".into();
+            plan.state.next_protocol.clear();
+            plan.state.protocol_port = c.protocol_port;
+            plan.state.client_profile = c.client_profile.clone();
+            plan.propose = None;
+            plan.commit = None;
+        }
+        if let Ok(path) = std::env::var("CARDINAL_MOCK_STATE") {
+            let _ = std::fs::write(path, format!("{}\n", c.next_protocol));
+        }
+        Some(c)
+    } else {
+        let mut plan = plan.lock().unwrap();
+        if let Some(p) = plan.propose.clone() {
+            plan.state.active_protocol = p.next_protocol.clone();
+            plan.state.phase = "confirming".into();
+            plan.state.next_protocol.clear();
+            plan.propose = None;
+            if let Ok(path) = std::env::var("CARDINAL_MOCK_STATE") {
+                let _ = std::fs::write(path, format!("{}\n", p.next_protocol));
+            }
+        }
+        None
+    }
+}
+
 fn mock_state(plan: &Arc<Mutex<MockPlan>>) -> StateMsg {
     let mut state = plan.lock().unwrap().state.clone();
     if let Ok(path) = std::env::var("CARDINAL_MOCK_EPOCH_FILE") {
@@ -108,6 +158,7 @@ fn handle(
         Ok(v) => v,
         Err(_) => return,
     };
+    mock_log_line(&format!("session {}", mock_via()));
     let mut answered = false;
     loop {
         if answered && hold_silent() {
@@ -123,13 +174,7 @@ fn handle(
         match msg {
             Message::GetState { client } => {
                 log.lock().unwrap().push(format!("getstate {client}"));
-                if let Ok(path) = std::env::var("CARDINAL_MOCK_LOG") {
-                    let _ = std::fs::OpenOptions::new()
-                        .create(true)
-                        .append(true)
-                        .open(path)
-                        .and_then(|mut f| writeln!(f, "getstate {client}"));
-                }
+                mock_log_line(&format!("getstate {} {}", mock_via(), client));
                 let state = mock_state(&plan);
                 if write_frame(&mut stream, &keys.s2c, &mut frames, &Message::State(state)).is_err()
                 {
@@ -175,27 +220,11 @@ fn handle(
             }
             Message::Ack { epoch, client } => {
                 log.lock().unwrap().push(format!("ack {epoch} {client}"));
-                let (commit, delay) = {
-                    let p = plan.lock().unwrap();
-                    (p.commit.clone(), p.commit_delay_ms)
-                };
-                if let Some(c) = commit {
+                mock_log_line(&format!("ack {} {epoch} {client}", mock_via()));
+                let delay = plan.lock().unwrap().commit_delay_ms;
+                if let Some(c) = accept_ack(&plan) {
                     if delay > 0 {
                         thread::sleep(Duration::from_millis(delay));
-                    }
-                    {
-                        let mut plan = plan.lock().unwrap();
-                        plan.state.active_protocol = c.next_protocol.clone();
-                        plan.state.phase = "confirming".into();
-                        plan.state.next_protocol.clear();
-                    }
-                    if let Ok(path) = std::env::var("CARDINAL_MOCK_STATE") {
-                        let _ = std::fs::write(path, format!("{}\n", c.next_protocol));
-                    }
-                    {
-                        let mut plan = plan.lock().unwrap();
-                        plan.state.protocol_port = c.protocol_port;
-                        plan.state.client_profile = c.client_profile.clone();
                     }
                     let _ = write_frame(&mut stream, &keys.s2c, &mut frames, &Message::Commit(c));
                 }
@@ -307,6 +336,7 @@ fn handle_stream<S: Read + Write>(
         Ok(v) => v,
         Err(_) => return,
     };
+    mock_log_line(&format!("session {}", mock_via()));
     let mut answered = false;
     loop {
         if answered && hold_silent() {
@@ -320,13 +350,7 @@ fn handle_stream<S: Read + Write>(
         match msg {
             Message::GetState { client } => {
                 log.lock().unwrap().push(format!("getstate {client}"));
-                if let Ok(path) = std::env::var("CARDINAL_MOCK_LOG") {
-                    let _ = std::fs::OpenOptions::new()
-                        .create(true)
-                        .append(true)
-                        .open(path)
-                        .and_then(|mut f| writeln!(f, "getstate {client}"));
-                }
+                mock_log_line(&format!("getstate {} {}", mock_via(), client));
                 let state = mock_state(&plan);
                 if write_frame(stream, &keys.s2c, &mut frames, &Message::State(state)).is_err() {
                     break;
@@ -366,21 +390,11 @@ fn handle_stream<S: Read + Write>(
             }
             Message::Ack { epoch, client } => {
                 log.lock().unwrap().push(format!("ack {epoch} {client}"));
-                let (commit, delay) = {
-                    let p = plan.lock().unwrap();
-                    (p.commit.clone(), p.commit_delay_ms)
-                };
-                if let Some(c) = commit {
+                mock_log_line(&format!("ack {} {epoch} {client}", mock_via()));
+                let delay = plan.lock().unwrap().commit_delay_ms;
+                if let Some(c) = accept_ack(&plan) {
                     if delay > 0 {
                         thread::sleep(Duration::from_millis(delay));
-                    }
-                    if let Ok(path) = std::env::var("CARDINAL_MOCK_STATE") {
-                        let _ = std::fs::write(path, format!("{}\n", c.next_protocol));
-                    }
-                    {
-                        let mut plan = plan.lock().unwrap();
-                        plan.state.protocol_port = c.protocol_port;
-                        plan.state.client_profile = c.client_profile.clone();
                     }
                     let _ = write_frame(stream, &keys.s2c, &mut frames, &Message::Commit(c));
                 }

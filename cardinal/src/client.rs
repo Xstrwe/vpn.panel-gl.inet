@@ -1101,11 +1101,20 @@ fn open_fallback(cfg: &Config, timeout: Duration) -> io::Result<Session> {
     })
 }
 
+fn maybe_learn_tunnel_addr(cfg: &Config, local: &str) {
+    if (local == "wg" || local == "oc") && tunnel_dest(cfg, local, "").is_empty() {
+        learn_addr_from_fallback(cfg);
+    }
+}
+
 fn open_session(cfg: &Config, timeout: Duration) -> io::Result<Session> {
     let local = st_get(&vpn_status(cfg), "proto").to_string();
     if vpn_on(cfg) && !local.is_empty() && !released_now(cfg) {
-        if let Ok(sess) = open_tunnel_session(cfg, &local, "", timeout) {
-            return Ok(sess);
+        maybe_learn_tunnel_addr(cfg, &local);
+        match open_tunnel_session(cfg, &local, "", timeout) {
+            Ok(sess) => return Ok(sess),
+            Err(e) if health_ok(cfg) => return Err(e),
+            Err(_) => {}
         }
     }
     open_fallback(cfg, timeout)
@@ -1140,26 +1149,6 @@ fn send_ack(cfg: &Config, sess: &mut Session, epoch: u64) -> io::Result<()> {
     )
 }
 
-fn open_fresh_fallback(cfg: &Config, sess: &mut Session, idle: Duration) -> io::Result<()> {
-    let mut last_err = io::Error::new(io::ErrorKind::Other, "fallback open failed");
-    for attempt in 0..4 {
-        match open_fallback(cfg, Duration::from_secs(8)) {
-            Ok(next) => {
-                next.stream.set_timeouts(idle);
-                *sess = next;
-                return Ok(());
-            }
-            Err(e) => {
-                last_err = e;
-                if attempt + 1 < 4 {
-                    thread::sleep(Duration::from_millis(300));
-                }
-            }
-        }
-    }
-    Err(last_err)
-}
-
 fn protocol_running(cfg: &Config, local: &str) -> bool {
     if user_vpn_off(cfg) {
         return false;
@@ -1190,6 +1179,70 @@ fn confirm_once(
     Some(state)
 }
 
+fn flush_ack(cfg: &Config, sess: &mut Session) -> io::Result<()> {
+    write_frame(
+        &mut sess.stream,
+        &sess.keys.c2s,
+        &mut sess.frames,
+        &Message::GetState {
+            client: cfg.client_name.clone(),
+        },
+    )?;
+    loop {
+        match read_frame_buf(
+            &mut sess.stream,
+            &sess.keys.s2c,
+            &mut sess.frames,
+            &mut sess.rx,
+        ) {
+            Ok(Message::State(_)) => return Ok(()),
+            Ok(_) => {}
+            Err(e)
+                if e.kind() == io::ErrorKind::WouldBlock || e.kind() == io::ErrorKind::TimedOut =>
+            {
+                return Ok(());
+            }
+            Err(_) => return Ok(()),
+        }
+    }
+}
+
+fn reconnect_proposed(
+    cfg: &Config,
+    sess: &mut Session,
+    local: &str,
+    advertised: &str,
+    idle: Duration,
+) -> bool {
+    for _ in 0..3 {
+        if !(switch_proto(cfg, local) && health_ok_fresh(cfg)) {
+            continue;
+        }
+        maybe_learn_tunnel_addr(cfg, local);
+        match open_tunnel_session(cfg, local, advertised, Duration::from_secs(3)) {
+            Ok(mut next) => {
+                next.stream.set_timeouts(idle);
+                if write_frame(
+                    &mut next.stream,
+                    &next.keys.c2s,
+                    &mut next.frames,
+                    &Message::GetState {
+                        client: cfg.client_name.clone(),
+                    },
+                )
+                .is_ok()
+                {
+                    *sess = next;
+                    set_blocked(cfg, false);
+                    return true;
+                }
+            }
+            Err(_) => {}
+        }
+    }
+    false
+}
+
 fn handle_propose(
     cfg: &Config,
     sess: &mut Session,
@@ -1198,14 +1251,14 @@ fn handle_propose(
     acked_epoch: &mut Option<u64>,
     idle: Duration,
     start_now: bool,
-) -> io::Result<()> {
+) -> io::Result<bool> {
     remember_addr(
         cfg,
-        local_proto(&p.current_protocol).unwrap_or(""),
+        local_proto(&p.next_protocol).unwrap_or(""),
         &p.in_tunnel_address,
     );
     if user_vpn_off(cfg) {
-        return Ok(());
+        return Ok(true);
     }
     let Some(local) = local_proto(&p.next_protocol) else {
         write_status(
@@ -1220,7 +1273,7 @@ fn handle_propose(
             p.wait_seconds,
             sess.via,
         );
-        return Ok(());
+        return Ok(true);
     };
     if !target_ready(cfg, local) {
         write_status(
@@ -1235,9 +1288,7 @@ fn handle_propose(
             p.wait_seconds,
             sess.via,
         );
-        // The proposed protocol cannot start. Failure handling begins after the
-        // server commits; an unavailable proposal is reported by the caller.
-        return Ok(());
+        return Ok(false);
     }
     if released_epoch.map(|e| p.epoch < e).unwrap_or(false) {
         *released_epoch = None;
@@ -1245,21 +1296,7 @@ fn handle_propose(
     if acked_epoch.map(|e| p.epoch < e).unwrap_or(false) {
         *acked_epoch = None;
     }
-    let already_acked = *released_epoch == Some(p.epoch) && *acked_epoch == Some(p.epoch);
-    if *released_epoch != Some(p.epoch) {
-        let released = release_vpn(cfg);
-        // A partial release still leaves services down. Record that so the
-        // daemon starts the server protocol afterwards.
-        mark_released(cfg);
-        if !released {
-            return Err(io::Error::new(io::ErrorKind::Other, "release failed"));
-        }
-        *released_epoch = Some(p.epoch);
-        // The previous fallback may have been established through the released tunnel.
-        open_fresh_fallback(cfg, sess, idle)?;
-    } else if sess.via != "fallback" {
-        open_fresh_fallback(cfg, sess, idle)?;
-    }
+    let already_acked = *acked_epoch == Some(p.epoch);
     send_ack(cfg, sess, p.epoch)?;
     *acked_epoch = Some(p.epoch);
     write_status(
@@ -1274,21 +1311,22 @@ fn handle_propose(
         p.wait_seconds,
         sess.via,
     );
-    // A redelivered proposal that was already released and acked is acknowledged
-    // again, but the early start is not repeated. Confirmation waits for
-    // CommitSwitch or a confirming State and that message's in_tunnel_address.
     if already_acked || !start_now {
-        return Ok(());
+        return Ok(true);
     }
-    // Start immediately. A failure here is not a committed attempt: CommitSwitch
-    // or a confirming State tries again once the server has committed.
-    if switch_proto(cfg, local) && health_ok_fresh(cfg) {
-        set_blocked(cfg, false);
-    } else {
-        let _ = release_vpn(cfg);
-        mark_released(cfg);
+    flush_ack(cfg, sess)?;
+    let released = release_vpn(cfg);
+    mark_released(cfg);
+    if !released {
+        return Err(io::Error::new(io::ErrorKind::Other, "release failed"));
     }
-    Ok(())
+    *released_epoch = Some(p.epoch);
+    if reconnect_proposed(cfg, sess, local, &p.in_tunnel_address, idle) {
+        return Ok(true);
+    }
+    let _ = release_vpn(cfg);
+    mark_released(cfg);
+    Ok(false)
 }
 
 fn learn_addr_from_fallback(cfg: &Config) {
@@ -1314,11 +1352,12 @@ fn learn_addr_from_fallback(cfg: &Config) {
                 );
             }
         }
+        drop(sess);
     }
 }
 
 fn try_tunnel_confirm(cfg: &Config, local: &str, advertised: &str) -> Option<(Session, StateMsg)> {
-    if tunnel_dest(cfg, local, advertised).is_empty() {
+    if tunnel_dest(cfg, local, advertised).is_empty() && (local == "wg" || local == "oc") {
         learn_addr_from_fallback(cfg);
     }
     let mut sess = open_tunnel_session(cfg, local, advertised, Duration::from_secs(3)).ok()?;
@@ -1913,8 +1952,8 @@ fn session_loop(
                         )?;
                     }
                     if cycle.waiting && p.next_protocol == cycle.started {
-                        // Release and acknowledge only. The normal connect waits
-                        // for CommitSwitch or a settled State.
+                        // Acknowledge on this session and keep waiting for
+                        // CommitSwitch or a settled State.
                         handle_propose(
                             cfg,
                             &mut sess,
@@ -1925,10 +1964,7 @@ fn session_loop(
                             false,
                         )?;
                     } else if !cycle.waiting {
-                        let ready = local_proto(&p.next_protocol)
-                            .map(|local| target_ready(cfg, local))
-                            .unwrap_or(false);
-                        handle_propose(
+                        let switched = handle_propose(
                             cfg,
                             &mut sess,
                             &p,
@@ -1937,7 +1973,7 @@ fn session_loop(
                             idle,
                             true,
                         )?;
-                        if !ready && !user_vpn_off(cfg) {
+                        if !switched && !user_vpn_off(cfg) {
                             begin_failure_cycle(
                                 cfg,
                                 &mut sess,

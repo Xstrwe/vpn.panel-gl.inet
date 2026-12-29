@@ -205,21 +205,133 @@ fi
 kill "$MOCK_PID" 2>/dev/null || true
 MOCK_PID=
 
+# --- a normal switch acks in-tunnel, reconnects in-tunnel, and opens no fallback ---
+: > "$TMP/vpn.log"
+: > "$TMP/mock-switch-order.log"
+: > "$TMP/tls-switch-order.log"
+echo naive > "$D/proto"
+rm -f "$D/cardinal.released" "$CARDINAL_MOCK_STATE" "$D/cardinal-intunnel"
+cat > "$TMP/vpn.sh" <<EOF
+#!/bin/sh
+D="$D"
+log="$TMP/vpn.log"
+order="$TMP/mock-switch-order.log"
+echo "\$*" >> "\$log"
+proto=\$(cat "\$D/proto" 2>/dev/null || echo naive)
+case "\$1" in
+  status)
+    echo running=1
+    echo naive=1
+    echo inst_xray=1
+    echo inst_naive=1
+    echo active_up=1
+    echo proto=\$proto
+    ;;
+  health) echo ok ;;
+  release) echo release >> "\$log"; echo release >> "\$order" ;;
+  cardinal-proto)
+    echo "\$2" > "\$D/proto"
+    rm -f "\$D/cardinal.released"
+    echo switched "\$2" >> "\$log"
+    echo switched "\$2" >> "\$order"
+    ;;
+esac
+EOF
+chmod 755 "$TMP/vpn.sh"
+CARDINAL_MOCK_LOG=$TMP/mock-switch-order.log CARDINAL_MOCK_BIND=127.0.0.1:$PORT \
+CARDINAL_MOCK_TOKEN=$TOKEN CARDINAL_MOCK_ACTIVE=naive CARDINAL_MOCK_NEXT=vless \
+CARDINAL_MOCK_EPOCH=5 CARDINAL_MOCK_WAIT=2 CARDINAL_MOCK_SOCKS=127.0.0.1:$SOCKS \
+CARDINAL_MOCK_INTUNNEL=127.0.0.1:$PORT \
+	"$BIN" mock-server >"$TMP/mock-switch-order.err" 2>&1 &
+MOCK_PID=$!
+CARDINAL_MOCK_LOG=$TMP/tls-switch-order.log CARDINAL_MOCK_TLS=1 \
+CARDINAL_MOCK_CERT="$TMP/cert.pem" CARDINAL_MOCK_KEY="$TMP/key.pem" \
+CARDINAL_MOCK_BIND=127.0.0.1:$FALL CARDINAL_MOCK_TOKEN=$TOKEN CARDINAL_MOCK_ACTIVE=naive \
+CARDINAL_MOCK_NEXT=vless CARDINAL_MOCK_EPOCH=5 CARDINAL_MOCK_INTUNNEL=127.0.0.1:$PORT \
+	"$BIN" mock-server >"$TMP/tls-switch-order.err" 2>&1 &
+TLS_PID=$!
+sleep 0.3
+CARDINAL_IDLE_SECS=2 "$BIN" daemon >"$TMP/daemon-switch-order.log" 2>&1 &
+DAEMON_PID=$!
+i=0
+while [ $i -lt 40 ]; do
+	grep -q '^switched vless' "$TMP/vpn.log" && grep -q '^getstate tunnel ' "$TMP/mock-switch-order.log" && break
+	i=$((i+1)); sleep 0.2
+done
+sleep 0.4
+kill "$DAEMON_PID" 2>/dev/null || true
+wait "$DAEMON_PID" 2>/dev/null || true
+ack_line=$(grep -n '^ack tunnel ' "$TMP/mock-switch-order.log" | head -1 | cut -d: -f1)
+release_line=$(grep -n '^release$' "$TMP/mock-switch-order.log" | head -1 | cut -d: -f1)
+switch_line=$(grep -n '^switched vless$' "$TMP/mock-switch-order.log" | head -1 | cut -d: -f1)
+confirm_line=$(awk -v s="$switch_line" 'NR>s && /^getstate tunnel / { print NR; exit }' "$TMP/mock-switch-order.log")
+sessions=$(grep -c '^session tunnel$' "$TMP/mock-switch-order.log" || true)
+if [ -n "$ack_line" ] && [ -n "$release_line" ] && [ -n "$switch_line" ] && [ -n "$confirm_line" ] \
+   && [ "$ack_line" -lt "$release_line" ] && [ "$release_line" -lt "$switch_line" ] \
+   && [ "$switch_line" -lt "$confirm_line" ] && [ "$sessions" -ge 2 ] \
+   && [ ! -s "$TMP/tls-switch-order.log" ] && [ "$(cat "$D/proto")" = vless ]; then
+	ok "a normal switch acks in-tunnel before release, reconnects in-tunnel, and opens no fallback"
+else
+	bad "in-tunnel switch: order=$ack_line/$release_line/$switch_line/$confirm_line sessions=$sessions tunnel=$(tr '\n' ';' < "$TMP/mock-switch-order.log") fallback=$(tr '\n' ';' < "$TMP/tls-switch-order.log") log=$(tr '\n' ';' < "$TMP/vpn.log")"
+fi
+kill "$TLS_PID" "$MOCK_PID" 2>/dev/null || true
+TLS_PID=
+MOCK_PID=
+sleep 0.2
+cat > "$TMP/vpn.sh" <<EOF
+#!/bin/sh
+D="$D"
+log="$TMP/vpn.log"
+echo "\$*" >> "\$log"
+proto=\$(cat "\$D/proto" 2>/dev/null || echo naive)
+case "\$1" in
+  status)
+    echo running=1
+    echo hysteria=0
+    echo naive=1
+    echo openconnect=0
+    echo inst_xray=1
+    echo inst_hysteria=1
+    echo inst_naive=1
+    echo inst_openconnect=1
+    echo inst_wireguard=1
+    echo oc_conf=1
+    echo wg_conf=1
+    echo active_up=1
+    echo proto=\$proto
+    ;;
+  health) echo ok ;;
+  release) echo release >> "\$log" ;;
+  cardinal-proto)
+    echo "\$2" > "\$D/proto"
+    rm -f "\$D/cardinal.released"
+    echo switched "\$2" >> "\$log"
+    ;;
+  proto)
+    echo "\$2" > "\$D/proto"
+    echo switched "\$2" >> "\$log"
+    ;;
+esac
+EOF
+chmod 755 "$TMP/vpn.sh"
+
 # --- TLS 1.3 fallback when the tunnel is down ---
 echo naive > "$D/proto"
 rm -f "$D/cardinal.released"
 rm -f "$D/tproxy.disabled"
 rm -f "$CARDINAL_MOCK_STATE"
+printf '#!/bin/sh\nexit 1\n' > "$TMP/health-fail"
+chmod 755 "$TMP/health-fail"
 CARDINAL_MOCK_TLS=1 CARDINAL_MOCK_CERT="$TMP/cert.pem" CARDINAL_MOCK_KEY="$TMP/key.pem" \
 CARDINAL_MOCK_BIND=127.0.0.1:$FALL CARDINAL_MOCK_TOKEN=$TOKEN CARDINAL_MOCK_ACTIVE=vless \
 CARDINAL_MOCK_EPOCH=6 \
 	"$BIN" mock-server >"$TMP/tls.log" 2>&1 &
 TLS_PID=$!
 sleep 0.3
-"$BIN" daemon >"$TMP/daemon-fall.log" 2>&1 &
+VPS_SYNC_HEALTH=$TMP/health-fail "$BIN" daemon >"$TMP/daemon-fall.log" 2>&1 &
 DAEMON_PID=$!
 sleep 0.4
-"$BIN" peek >/dev/null 2>&1
+VPS_SYNC_HEALTH=$TMP/health-fail "$BIN" peek >/dev/null 2>&1
 kill "$DAEMON_PID" 2>/dev/null || true
 wait "$DAEMON_PID" 2>/dev/null || true
 if grep -q '"via":"fallback"' "$STATUS" \
@@ -849,13 +961,15 @@ echo naive > "$D/proto"
 rm -f "$D/cardinal.released"
 rm -f "$D/tproxy.disabled" "$STATUS" "$D/cardinal-intunnel"
 rm -f "$CARDINAL_MOCK_STATE"
+printf '#!/bin/sh\nexit 1\n' > "$TMP/health-fail"
+chmod 755 "$TMP/health-fail"
 CARDINAL_MOCK_TLS=1 CARDINAL_MOCK_CERT="$TMP/cert.pem" CARDINAL_MOCK_KEY="$TMP/key.pem" \
 CARDINAL_MOCK_BIND=127.0.0.1:$FALL CARDINAL_MOCK_TOKEN=$TOKEN CARDINAL_MOCK_ACTIVE=naive \
 CARDINAL_MOCK_EPOCH=16 CARDINAL_MOCK_INTUNNEL=127.0.0.1:$PORT \
 	"$BIN" mock-server >"$TMP/tls-up.log" 2>&1 &
 TLS_PID=$!
 sleep 0.3
-CARDINAL_IDLE_SECS=2 "$BIN" daemon >"$TMP/daemon-up.log" 2>&1 &
+CARDINAL_IDLE_SECS=2 VPS_SYNC_HEALTH=$TMP/health-fail "$BIN" daemon >"$TMP/daemon-up.log" 2>&1 &
 DAEMON_PID=$!
 i=0
 while [ $i -lt 30 ]; do
