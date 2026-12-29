@@ -41,20 +41,6 @@ fn main() {
                     "proposing".into()
                 }
             });
-            let deadline_ms = env::var("CARDINAL_MOCK_DEADLINE_MS")
-                .ok()
-                .and_then(|v| v.parse().ok())
-                .unwrap_or_else(|| {
-                    if next.is_empty()
-                        && phase != "proposing"
-                        && phase != "committing"
-                        && phase != "confirming"
-                    {
-                        0
-                    } else {
-                        crate::proto::now_ms().saturating_add(90_000)
-                    }
-                });
             let plan = mock::MockPlan {
                 token,
                 state: StateMsg {
@@ -63,7 +49,7 @@ fn main() {
                     active_protocol: active.clone(),
                     next_protocol: next.clone(),
                     wait_seconds: wait,
-                    deadline_ms,
+                    deadline_ms: 0,
                     activate_at_ms: env::var("CARDINAL_MOCK_ACTIVATE_AT_MS")
                         .ok()
                         .and_then(|v| v.parse().ok())
@@ -78,7 +64,7 @@ fn main() {
                         current_protocol: active.clone(),
                         next_protocol: next.clone(),
                         wait_seconds: wait,
-                        deadline_ms,
+                        deadline_ms: 0,
                         in_tunnel_address: env::var("CARDINAL_MOCK_INTUNNEL").unwrap_or_default(),
                     })
                 },

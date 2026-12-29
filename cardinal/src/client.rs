@@ -272,11 +272,9 @@ fn health_ok(cfg: &Config) -> bool {
         .unwrap_or(false)
 }
 
-fn switch_proto(cfg: &Config, local: &str, budget: Duration) -> bool {
-    let secs = budget.as_secs().max(1);
+fn switch_proto(cfg: &Config, local: &str) -> bool {
     Command::new(&cfg.vpn_sh)
         .args(["cardinal-proto", local])
-        .env("CARDINAL_PROTO_BUDGET", secs.to_string())
         .status()
         .map(|s| s.success())
         .unwrap_or(false)
@@ -818,29 +816,9 @@ fn send_ack(cfg: &Config, sess: &mut Session, epoch: u64) -> io::Result<()> {
     )
 }
 
-fn fallback_cap(deadline_ms: u64) -> Duration {
-    let local = Duration::from_secs(
-        std::env::var("CARDINAL_FALLBACK_BUDGET")
-            .ok()
-            .and_then(|v| v.parse().ok())
-            .unwrap_or(20),
-    );
-    if deadline_ms == 0 {
-        return local;
-    }
-    let now = crate::proto::now_ms();
-    if deadline_ms <= now {
-        // Clock skew or an already-passed deadline still gets the local cap.
-        return local;
-    }
-    let remain = Duration::from_millis(deadline_ms - now);
-    remain.min(local)
-}
-
-fn open_fresh_fallback(cfg: &Config, sess: &mut Session, deadline_ms: u64, idle: Duration) -> io::Result<()> {
-    let start = Instant::now();
-    let cap = fallback_cap(deadline_ms);
-    loop {
+fn open_fresh_fallback(cfg: &Config, sess: &mut Session, idle: Duration) -> io::Result<()> {
+    let mut last_err = io::Error::new(io::ErrorKind::Other, "fallback open failed");
+    for attempt in 0..4 {
         match open_fallback(cfg, Duration::from_secs(8)) {
             Ok(next) => {
                 next.stream.set_timeouts(idle);
@@ -848,13 +826,44 @@ fn open_fresh_fallback(cfg: &Config, sess: &mut Session, deadline_ms: u64, idle:
                 return Ok(());
             }
             Err(e) => {
-                if start.elapsed() >= cap {
-                    return Err(e);
+                last_err = e;
+                if attempt + 1 < 4 {
+                    thread::sleep(Duration::from_millis(300));
                 }
-                thread::sleep(Duration::from_millis(300));
             }
         }
     }
+    Err(last_err)
+}
+
+fn protocol_running(cfg: &Config, local: &str) -> bool {
+    if user_vpn_off(cfg) {
+        return false;
+    }
+    let st = vpn_status(cfg);
+    st_get(&st, "proto") == local && st_get(&st, "active_up") == "1"
+}
+
+fn confirm_once(
+    cfg: &Config,
+    sess: &mut Session,
+    local: &str,
+    advertised: &str,
+    idle: Duration,
+) -> Option<StateMsg> {
+    let (next, state) = try_tunnel_confirm(cfg, local, advertised)?;
+    next.stream.set_timeouts(idle);
+    *sess = next;
+    apply_state(cfg, &state, sess.via, "");
+    let _ = write_frame(
+        &mut sess.stream,
+        &sess.keys.c2s,
+        &mut sess.frames,
+        &Message::GetState {
+            client: cfg.client_name.clone(),
+        },
+    );
+    Some(state)
 }
 
 fn handle_propose(
@@ -862,10 +871,8 @@ fn handle_propose(
     sess: &mut Session,
     p: &ProposeMsg,
     released_epoch: &mut Option<u64>,
-    switch_deadline: &mut Option<(u64, u64, Instant)>,
     idle: Duration,
 ) -> io::Result<()> {
-    remember_switch_deadline(switch_deadline, p.epoch, p.deadline_ms);
     remember_addr(cfg, local_proto(&p.current_protocol).unwrap_or(""), &p.in_tunnel_address);
     if user_vpn_off(cfg) {
         return Ok(());
@@ -913,9 +920,9 @@ fn handle_propose(
         }
         *released_epoch = Some(p.epoch);
         // The previous fallback may have been established through the released tunnel.
-        open_fresh_fallback(cfg, sess, p.deadline_ms, idle)?;
+        open_fresh_fallback(cfg, sess, idle)?;
     } else if sess.via != "fallback" {
-        open_fresh_fallback(cfg, sess, p.deadline_ms, idle)?;
+        open_fresh_fallback(cfg, sess, idle)?;
     }
     send_ack(cfg, sess, p.epoch)?;
     write_status(
@@ -930,80 +937,16 @@ fn handle_propose(
         p.wait_seconds,
         sess.via,
     );
-    Ok(())
-}
-
-fn switch_budget() -> Duration {
-    if let Ok(secs) = std::env::var("CARDINAL_CONFIRM_SECS") {
-        if let Ok(secs) = secs.parse::<u64>() {
-            return Duration::from_secs(secs.max(1));
-        }
-    }
-    if let Ok(secs) = std::env::var("CARDINAL_ACTIVATE_SECS") {
-        if let Ok(secs) = secs.parse::<u64>() {
-            return Duration::from_secs(secs.max(1));
-        }
-    }
-    Duration::from_secs(90)
-}
-
-fn deadline_instant(deadline_ms: u64) -> Instant {
-    let cap = switch_budget();
-    let now = crate::proto::now_ms();
-    if deadline_ms == 0 {
-        return Instant::now() + cap;
-    }
-    let cap_ms = cap.as_millis() as u64;
-    if deadline_ms > now {
-        let remain_ms = deadline_ms - now;
-        // A deadline more than the local budget ahead is treated as clock skew.
-        if remain_ms > cap_ms.saturating_add(5_000) {
-            return Instant::now() + cap;
-        }
-        return Instant::now() + Duration::from_millis(remain_ms.min(cap_ms));
-    }
-    let late_ms = now - deadline_ms;
-    if late_ms > 5_000 {
-        // Far in the past is treated as clock skew.
-        return Instant::now() + cap;
-    }
-    Instant::now()
-}
-
-fn remember_switch_deadline(
-    slot: &mut Option<(u64, u64, Instant)>,
-    epoch: u64,
-    deadline_ms: u64,
-) {
-    if let Some((seen, seen_ms, _)) = slot.as_ref() {
-        if *seen == epoch && *seen_ms != 0 {
-            return;
-        }
-    }
-    *slot = Some((epoch, deadline_ms, deadline_instant(deadline_ms)));
-}
-
-fn deadline_for_epoch(slot: &Option<(u64, u64, Instant)>, epoch: u64) -> Instant {
-    match slot {
-        Some((seen, _, instant)) if *seen == epoch => *instant,
-        _ => Instant::now() + switch_budget(),
-    }
-}
-
-fn activation_deadline(deadline: Instant) -> Instant {
-    let now = Instant::now();
-    if deadline <= now {
-        return now;
-    }
-    let remain = deadline.saturating_duration_since(now);
-    let reserve = if remain >= Duration::from_secs(20) {
-        Duration::from_secs(8)
+    // Start immediately. A failure here is not a committed attempt: CommitSwitch
+    // or a confirming State tries again once the server has committed.
+    if switch_proto(cfg, local) && health_ok_fresh(cfg) {
+        set_blocked(cfg, false);
+        let _ = confirm_once(cfg, sess, local, &p.in_tunnel_address, idle);
     } else {
-        (remain / 4)
-            .max(Duration::from_millis(500))
-            .min(remain / 2)
-    };
-    deadline.checked_sub(reserve).unwrap_or(now)
+        let _ = release_vpn(cfg);
+        mark_released(cfg);
+    }
+    Ok(())
 }
 
 fn learn_addr_from_fallback(cfg: &Config) {
@@ -1030,52 +973,36 @@ fn learn_addr_from_fallback(cfg: &Config) {
     }
 }
 
-fn confirm_in_tunnel(
+fn try_tunnel_confirm(
     cfg: &Config,
     local: &str,
     advertised: &str,
-    deadline: Instant,
-    pause: Duration,
-    once: bool,
 ) -> Option<(Session, StateMsg)> {
-    while Instant::now() < deadline {
-        if user_vpn_off(cfg) {
-            return None;
-        }
-        if tunnel_dest(cfg, local, advertised).is_empty() {
-            learn_addr_from_fallback(cfg);
-        }
-        if let Ok(sess) = open_tunnel_session(cfg, local, advertised, Duration::from_secs(3)) {
-            let mut sess = sess;
-            sess.stream.set_timeouts(Duration::from_secs(5));
-            if write_frame(
-                &mut sess.stream,
-                &sess.keys.c2s,
-                &mut sess.frames,
-                &Message::GetState {
-                    client: cfg.client_name.clone(),
-                },
-            )
-            .is_ok()
-            {
-                if let Ok(Message::State(state)) =
-                    read_frame_buf(&mut sess.stream, &sess.keys.s2c, &mut sess.frames, &mut sess.rx)
-                {
-                    remember_addr(
-                        cfg,
-                        local_proto(&state.active_protocol).unwrap_or(""),
-                        &state.in_tunnel_address,
-                    );
-                    return Some((sess, state));
-                }
-            }
-        }
-        if once {
-            return None;
-        }
-        thread::sleep(pause);
+    if tunnel_dest(cfg, local, advertised).is_empty() {
+        learn_addr_from_fallback(cfg);
     }
-    None
+    let mut sess = open_tunnel_session(cfg, local, advertised, Duration::from_secs(3)).ok()?;
+    sess.stream.set_timeouts(Duration::from_secs(5));
+    write_frame(
+        &mut sess.stream,
+        &sess.keys.c2s,
+        &mut sess.frames,
+        &Message::GetState {
+            client: cfg.client_name.clone(),
+        },
+    )
+    .ok()?;
+    let Message::State(state) =
+        read_frame_buf(&mut sess.stream, &sess.keys.s2c, &mut sess.frames, &mut sess.rx).ok()?
+    else {
+        return None;
+    };
+    remember_addr(
+        cfg,
+        local_proto(&state.active_protocol).unwrap_or(""),
+        &state.in_tunnel_address,
+    );
+    Some((sess, state))
 }
 
 fn handle_commit(
@@ -1083,39 +1010,24 @@ fn handle_commit(
     sess: &mut Session,
     c: &CommitMsg,
     idle: Duration,
-    deadline: Instant,
 ) -> io::Result<(bool, bool)> {
     remember_addr(
         cfg,
         local_proto(&c.next_protocol).unwrap_or(""),
         &c.in_tunnel_address,
     );
-    // wait_seconds 0 means switch now.
-    if c.wait_seconds > 0 {
-        thread::sleep(Duration::from_secs(c.wait_seconds as u64));
-    }
-    let (tried, live) = activate_committed(cfg, sess, c, c.wait_seconds, true, deadline);
-    if let Some((next, state)) = live {
-        next.stream.set_timeouts(idle);
-        *sess = next;
-        // During confirming the server's active protocol is the new one.
-        let rolled_back = !state.active_protocol.is_empty() && state.active_protocol != c.next_protocol;
-        if rolled_back {
-            apply_state(cfg, &state, sess.via, "");
-            return Ok((tried, false));
+    if let Some(local) = local_proto(&c.next_protocol) {
+        if protocol_running(cfg, local) {
+            let Some(state) = confirm_once(cfg, sess, local, &c.in_tunnel_address, idle) else {
+                return Ok((false, false));
+            };
+            let rolled_back =
+                !state.active_protocol.is_empty() && state.active_protocol != c.next_protocol;
+            return Ok((false, !rolled_back));
         }
-        let _ = write_frame(
-            &mut sess.stream,
-            &sess.keys.c2s,
-            &mut sess.frames,
-            &Message::GetState {
-                client: cfg.client_name.clone(),
-            },
-        );
-        Ok((tried, true))
-    } else {
-        Ok((tried, false))
     }
+    let (tried, confirmed) = activate_committed(cfg, sess, c, c.wait_seconds);
+    Ok((tried, confirmed))
 }
 
 // Switch to the protocol Cardinal committed. Used by CommitSwitch and by
@@ -1124,12 +1036,10 @@ fn handle_commit(
 // A dead local service is not the user turning the VPN off.
 fn activate_committed(
     cfg: &Config,
-    sess: &Session,
+    sess: &mut Session,
     c: &CommitMsg,
     wait: u16,
-    confirm_long: bool,
-    deadline: Instant,
-) -> (bool, Option<(Session, StateMsg)>) {
+) -> (bool, bool) {
     if user_vpn_off(cfg) {
         write_status(
             cfg,
@@ -1143,24 +1053,15 @@ fn activate_committed(
             wait,
             sess.via,
         );
-        return (false, None);
+        return (false, false);
     }
     let Some(local) = local_proto(&c.next_protocol) else {
-        return (false, None);
+        return (false, false);
     };
-    let window_end = deadline;
-    let budget = activation_deadline(deadline);
     let mut ok = false;
     let mut switched = false;
     for _ in 0..3 {
-        if Instant::now() >= budget {
-            break;
-        }
-        let remain = budget.saturating_duration_since(Instant::now());
-        if remain.is_zero() {
-            break;
-        }
-        if switch_proto(cfg, local, remain) {
+        if switch_proto(cfg, local) {
             switched = true;
             if health_ok_fresh(cfg) {
                 ok = true;
@@ -1181,26 +1082,8 @@ fn activate_committed(
         mark_released(cfg);
     }
     if ok {
-        let live = if confirm_long {
-            confirm_in_tunnel(
-                cfg,
-                local,
-                &c.in_tunnel_address,
-                window_end,
-                Duration::from_secs(1),
-                false,
-            )
-        } else {
-            confirm_in_tunnel(
-                cfg,
-                local,
-                &c.in_tunnel_address,
-                Instant::now() + Duration::from_secs(4),
-                Duration::from_millis(0),
-                true,
-            )
-        };
         set_blocked(cfg, false);
+        let confirmed = confirm_once(cfg, sess, local, &c.in_tunnel_address, Duration::from_secs(1));
         write_status(
             cfg,
             true,
@@ -1211,9 +1094,12 @@ fn activate_committed(
             "switched",
             "",
             wait,
-            live.as_ref().map(|s| s.0.via).unwrap_or(sess.via),
+            sess.via,
         );
-        (true, live)
+        let rolled_back = confirmed.as_ref().is_some_and(|state| {
+            !state.active_protocol.is_empty() && state.active_protocol != c.next_protocol
+        });
+        (true, confirmed.is_some() && !rolled_back)
     } else {
         set_blocked(cfg, true);
         write_status(
@@ -1230,7 +1116,7 @@ fn activate_committed(
         );
         // write_status preserves previous ip_blocked; force true after.
         set_blocked(cfg, true);
-        (true, None)
+        (true, false)
     }
 }
 
@@ -1253,21 +1139,6 @@ fn attempt_of(state: &StateMsg) -> Attempt {
     }
 }
 
-// Seconds still left before activate_at_ms, never more than wait_seconds.
-fn remaining_activate_secs(state: &StateMsg) -> u64 {
-    let cap = state.wait_seconds as u64;
-    if state.activate_at_ms == 0 {
-        return 0;
-    }
-    let now = crate::proto::now_ms();
-    if state.activate_at_ms <= now {
-        return 0;
-    }
-    let remain_ms = state.activate_at_ms - now;
-    let remain_secs = remain_ms.div_ceil(1000);
-    remain_secs.min(cap)
-}
-
 fn idle_timeout() -> Duration {
     let secs = std::env::var("CARDINAL_IDLE_SECS")
         .ok()
@@ -1285,7 +1156,6 @@ fn reconcile_committed(
     state: &StateMsg,
     attempted: &mut Option<Attempt>,
     idle: Duration,
-    deadline: Instant,
 ) -> bool {
     if switch_pending(&state.phase) {
         return false;
@@ -1317,10 +1187,6 @@ fn reconcile_committed(
     if user_vpn_off(cfg) {
         return false;
     }
-    let remain = remaining_activate_secs(state);
-    if remain > 0 {
-        thread::sleep(Duration::from_secs(remain));
-    }
     let commit = CommitMsg {
         epoch: state.epoch,
         current_protocol: local,
@@ -1332,44 +1198,18 @@ fn reconcile_committed(
     let wait = commit.wait_seconds;
     // Record the attempt only after activation was actually tried. A user-off
     // VPN or an unsupported protocol must not suppress a later recovery.
-    let confirm_long = state.phase == "confirming";
-    let (tried, live) = activate_committed(cfg, sess, &commit, wait, confirm_long, deadline);
+    let (tried, confirmed) = activate_committed(cfg, sess, &commit, wait);
     if tried {
         *attempted = Some(key);
     }
-    if let Some((next, confirmed)) = live {
-        next.stream.set_timeouts(idle);
-        *sess = next;
-        apply_state(cfg, &confirmed, sess.via, "");
-        let _ = write_frame(
-            &mut sess.stream,
-            &sess.keys.c2s,
-            &mut sess.frames,
-            &Message::GetState {
-                client: cfg.client_name.clone(),
-            },
-        );
+    if confirmed {
+        sess.stream.set_timeouts(idle);
         return false;
     }
     tried
 }
 
-fn confirm_deadline(state: &StateMsg) -> Option<Instant> {
-    let now = crate::proto::now_ms();
-    if state.deadline_ms != 0 && state.deadline_ms <= now && now - state.deadline_ms <= 5_000 {
-        return None;
-    }
-    Some(deadline_instant(state.deadline_ms))
-}
-
-fn retry_confirming(
-    cfg: &Config,
-    sess: &mut Session,
-    state: &StateMsg,
-    confirm_epoch: &mut Option<u64>,
-    confirm_until: &mut Option<Instant>,
-    switch_deadline: &Option<(u64, u64, Instant)>,
-) {
+fn retry_confirming(cfg: &Config, sess: &mut Session, state: &StateMsg) {
     if state.phase != "confirming" || sess.via != "fallback" || released_now(cfg) || !vpn_on(cfg) {
         return;
     }
@@ -1377,38 +1217,7 @@ fn retry_confirming(
     if local.is_empty() || remote_proto(&local) != state.active_protocol {
         return;
     }
-    if *confirm_epoch != Some(state.epoch) {
-        *confirm_epoch = Some(state.epoch);
-        *confirm_until = match confirm_deadline(state) {
-            None => None,
-            Some(_) => Some(deadline_for_epoch(switch_deadline, state.epoch)),
-        };
-    }
-    let Some(deadline) = *confirm_until else {
-        return;
-    };
-    if Instant::now() >= deadline {
-        return;
-    }
-    if let Some((next, confirmed)) = confirm_in_tunnel(
-        cfg,
-        &local,
-        &state.in_tunnel_address,
-        deadline,
-        Duration::from_secs(1),
-        false,
-    ) {
-        *sess = next;
-        apply_state(cfg, &confirmed, sess.via, "");
-        let _ = write_frame(
-            &mut sess.stream,
-            &sess.keys.c2s,
-            &mut sess.frames,
-            &Message::GetState {
-                client: cfg.client_name.clone(),
-            },
-        );
-    }
+    let _ = confirm_once(cfg, sess, &local, &state.in_tunnel_address, Duration::from_secs(1));
 }
 
 fn maybe_upgrade_tunnel(
@@ -1473,7 +1282,6 @@ fn session_loop(
     stay_for_switch: bool,
     attempted: &mut Option<Attempt>,
     released_epoch: &mut Option<u64>,
-    switch_deadline: &mut Option<(u64, u64, Instant)>,
 ) -> io::Result<StateMsg> {
     write_frame(
         &mut sess.stream,
@@ -1505,8 +1313,6 @@ fn session_loop(
     let mut tunnel_backoff = 2u64;
     let mut tunnel_next = Instant::now();
     let mut last_probe = Instant::now();
-    let mut confirm_epoch = None;
-    let mut confirm_until = None;
     loop {
         sess.stream.set_read_timeout(poll);
         sess.stream.set_write_timeout(idle);
@@ -1542,23 +1348,12 @@ fn session_loop(
                     if released_epoch.map(|e| s.epoch < e).unwrap_or(false) {
                         *released_epoch = None;
                     }
-                    if matches!(s.phase.as_str(), "proposing" | "committing" | "confirming") {
-                        remember_switch_deadline(switch_deadline, s.epoch, s.deadline_ms);
-                    }
-                    let deadline = deadline_for_epoch(switch_deadline, s.epoch);
-                    let failed = reconcile_committed(cfg, &mut sess, &s, attempted, idle, deadline);
+                    let failed = reconcile_committed(cfg, &mut sess, &s, attempted, idle);
                     if failed {
                         // Activation failed. Drop this session and follow State on fallback.
                         return Ok(s);
                     }
-                    retry_confirming(
-                        cfg,
-                        &mut sess,
-                        &s,
-                        &mut confirm_epoch,
-                        &mut confirm_until,
-                        switch_deadline,
-                    );
+                    retry_confirming(cfg, &mut sess, &s);
                     maybe_upgrade_tunnel(
                         cfg,
                         &mut sess,
@@ -1607,7 +1402,7 @@ fn session_loop(
                 probe_outstanding = false;
                 // One-shot peek/poll only reads state. The daemon carries a switch through.
                 if !once {
-                    handle_propose(cfg, &mut sess, &p, released_epoch, switch_deadline, idle)?;
+                    handle_propose(cfg, &mut sess, &p, released_epoch, idle)?;
                 }
                 if once && !stay_for_switch {
                     return Ok(last);
@@ -1615,8 +1410,7 @@ fn session_loop(
             }
             Ok(Message::Commit(c)) => {
                 if !once {
-                    let deadline = deadline_for_epoch(switch_deadline, c.epoch);
-                    let (tried, live) = handle_commit(cfg, &mut sess, &c, idle, deadline)?;
+                    let (tried, live) = handle_commit(cfg, &mut sess, &c, idle)?;
                     if tried {
                         *attempted = Some(Attempt {
                             epoch: c.epoch,
@@ -1662,6 +1456,10 @@ fn session_loop(
                 if !once {
                     if user_vpn_off(cfg) {
                         return Ok(last);
+                    }
+                    retry_confirming(cfg, &mut sess, &last);
+                    if sess.via != "fallback" {
+                        sess.stream.set_timeouts(poll);
                     }
                     if last_probe.elapsed() < idle {
                         continue;
@@ -1721,7 +1519,6 @@ pub fn peek_or_poll(once_timeout: Duration, stay_for_switch: bool) -> i32 {
     }
     let mut attempted = None;
     let mut released_epoch = None;
-    let mut switch_deadline = None;
     match open_session(&cfg, once_timeout).and_then(|s| {
         session_loop(
             &cfg,
@@ -1730,7 +1527,6 @@ pub fn peek_or_poll(once_timeout: Duration, stay_for_switch: bool) -> i32 {
             stay_for_switch,
             &mut attempted,
             &mut released_epoch,
-            &mut switch_deadline,
         )
     }) {
         Ok(_) => 0,
@@ -1763,7 +1559,6 @@ pub fn daemon() -> i32 {
     let mut backoff = 1u64;
     let mut attempted = None;
     let mut released_epoch = None;
-    let mut switch_deadline = None;
     loop {
         let cfg = Config::load();
         if cfg.panel_dir.join("cardinal-retry").exists() {
@@ -1782,7 +1577,6 @@ pub fn daemon() -> i32 {
                 true,
                 &mut attempted,
                 &mut released_epoch,
-                &mut switch_deadline,
             )
         }) {
             Ok(_) => backoff = 1,

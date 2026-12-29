@@ -64,7 +64,6 @@ xstop(){
   $INITD/xray-client stop >>/tmp/xray-restart.err 2>&1
   # wait up to 10s for xray to exit, then kill it
   _xw=10
-  [ "${CARDINAL_COORD:-0}" = 1 ] && _xw=4
   i=0; while [ $i -lt $_xw ] && pidof xray >/dev/null; do sleep 1; i=$((i+1)); done
   pidof xray >/dev/null && { killall -9 xray >/dev/null 2>&1; sleep 1; }
   # wait until the listen ports are released (a second instance would fail to bind)
@@ -153,7 +152,6 @@ nat_inst(){
 # One connectivity check through the protocol's own local entry (never through another protocol).
 nat_probe_once(){
   _pt=12
-  [ "${CARDINAL_COORD:-0}" = 1 ] && _pt=${CARDINAL_PROBE_TIMEOUT:-4}
   case "$1" in
     hy2) _c=$(curl -s -o /dev/null -m "$_pt" -w '%{http_code}' --socks5-hostname 127.0.0.1:10818 https://www.google.com/generate_204 2>/dev/null);;
     naive) _c=$(curl -s -o /dev/null -m "$_pt" -w '%{http_code}' --socks5-hostname 127.0.0.1:10828 https://www.google.com/generate_204 2>/dev/null);;
@@ -176,15 +174,9 @@ nat_probe(){
 nat_dns_check(){
   if [ -n "${VLESS_AU_DNSCHECK:-}" ]; then sh "$VLESS_AU_DNSCHECK"; return $?; fi
   _n=0
-  _dns_tries=4
-  _dns_pause=2
-  if [ "${CARDINAL_COORD:-0}" = 1 ]; then
-    _dns_tries=${CARDINAL_DNS_TRIES:-2}
-    _dns_pause=${CARDINAL_DNS_PAUSE:-1}
-  fi
-  while [ $_n -lt "$_dns_tries" ]; do
+  while [ $_n -lt 4 ]; do
     nslookup www.google.com 127.0.0.1 2>/dev/null | awk '/^Name:/{n=1} n&&/^Address/{f=1} END{exit !f}' && return 0
-    _n=$((_n+1)); sleep "$_dns_pause"
+    _n=$((_n+1)); sleep 2
   done
   return 1
 }
@@ -1065,7 +1057,6 @@ restart_init(){
   "$INITD/$name" restart >>"$errf" 2>&1 || true
   i=0
   _start_wait=15
-  [ "${CARDINAL_COORD:-0}" = 1 ] && _start_wait=${CARDINAL_START_WAIT:-8}
   while [ "$i" -lt "$_start_wait" ]; do
     if pidof "$proc" >/dev/null 2>&1; then
       proc_stable "$proc" "$STABLE_SECS" && return 0
@@ -1172,7 +1163,6 @@ oc_restart(){
   "$INITD/openconnect-client" restart >>"$oc_errf" 2>&1 || true
   _n=0
   _oc_wait=${VLESS_OC_WAIT:-25}
-  [ "${CARDINAL_COORD:-0}" = 1 ] && _oc_wait=${CARDINAL_OC_WAIT:-8}
   while [ "$_n" -lt "$_oc_wait" ]; do
     oc_up && return 0
     sleep 1; _n=$((_n+1))
@@ -1524,11 +1514,6 @@ cardinal_stop_target(){ # $1 protocol; stop it and disable its init script
   proto_release_active "$1" "$1"
   cardinal_wait_released || true
 }
-cardinal_kill_group(){ # $1 process-group leader
-  kill -TERM -"$1" 2>/dev/null || kill -TERM "$1" 2>/dev/null || true
-  sleep 1
-  kill -KILL -"$1" 2>/dev/null || kill -KILL "$1" 2>/dev/null || true
-}
 cardinal_tunnel_dest(){
   _port=${CARDINAL_TUNNEL_PORT:-}
   if [ -z "$_port" ] && [ -f "${VPS_SYNC_CONF:-/etc/panel/vps-sync.conf}" ]; then
@@ -1625,47 +1610,18 @@ cardinal-route)
   fi
   echo OK
   ;;
-cardinal-activate) case "$2" in
-    vless|socks|http|hy2|naive|wg|oc)
-      CARDINAL_COORD=1
-      export CARDINAL_COORD
-      _budget=${CARDINAL_PROTO_BUDGET:-90}
-      if [ "$XRESTART_MAX" -gt "$_budget" ]; then
-        XRESTART_MAX=$_budget
-      fi
-      proto_switch "$2"
-      ;;
-    *) err "cardinal-activate vless|hy2|naive|wg|oc|socks|http";;
-  esac;;
 cardinal-proto) case "$2" in
     vless|socks|http|hy2|naive|wg|oc)
       CARDINAL_COORD=1
       export CARDINAL_COORD
-      CARDINAL_PROTO_BUDGET=${CARDINAL_PROTO_BUDGET:-90}
-      export CARDINAL_PROTO_BUDGET
-      _budget=$CARDINAL_PROTO_BUDGET
-      _t0=$(date +%s)
       cardinal_ensure_route >/dev/null 2>&1 || true
-      setsid sh "$0" cardinal-activate "$2" &
-      _pid=$!
-      while kill -0 "$_pid" 2>/dev/null; do
-        if [ $(( $(date +%s) - _t0 )) -ge "$_budget" ]; then
-          cardinal_kill_group "$_pid"
-          wait "$_pid" 2>/dev/null || true
-          cardinal_stop_target "$2"
-          err "cardinal-proto timed out"
-        fi
-        sleep 1
-      done
-      wait "$_pid"
-      _rc=$?
-      if [ "$_rc" = 0 ]; then
+      if ( proto_switch "$2" ); then
         cardinal_ensure_route >/dev/null 2>&1 || true
         cardinal_clear_released
         exit 0
       fi
       cardinal_stop_target "$2"
-      exit "$_rc"
+      exit 1
       ;;
     *) err "cardinal-proto vless|hy2|naive|wg|oc|socks|http";;
   esac;;

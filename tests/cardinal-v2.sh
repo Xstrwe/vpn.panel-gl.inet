@@ -119,7 +119,6 @@ export CARDINAL_DIRECT_TUNNEL=1
 export CARDINAL_TLS_INSECURE=1
 export CARDINAL_MOCK_INTUNNEL=127.0.0.1:$PORT
 export CARDINAL_MOCK_STATE=$TMP/mock-active
-export CARDINAL_CONFIRM_SECS=8
 openssl req -x509 -newkey rsa:2048 -keyout "$TMP/key.pem" -out "$TMP/cert.pem" -days 1 -nodes \
 	-subj "/CN=cardinal.test" >/dev/null 2>&1
 
@@ -162,7 +161,7 @@ kill "$MOCK_PID" 2>/dev/null || true
 MOCK_PID=
 sleep 0.2
 
-# --- ProposeSwitch ACK, CommitSwitch waits, then local switch ---
+# --- ProposeSwitch releases, acks, and starts the next protocol ---
 : > "$TMP/vpn.log"
 echo naive > "$D/proto"
 rm -f "$D/cardinal.released"
@@ -191,13 +190,14 @@ done
 kill "$DAEMON_PID" 2>/dev/null || true
 wait "$DAEMON_PID" 2>/dev/null || true
 kill "$TLS_PID" 2>/dev/null || true
+wait "$TLS_PID" 2>/dev/null || true
 TLS_PID=
 end=$(date +%s)
 elapsed=$((end-start))
 if [ "$(cat "$D/proto")" = vless ] \
    && grep -q '^release' "$TMP/vpn.log" \
    && grep -q '^switched vless' "$TMP/vpn.log"; then
-	ok "ProposeSwitch releases the current service and CommitSwitch starts the next protocol"
+	ok "ProposeSwitch releases the current service and starts the next protocol"
 else
 	bad "commit wait: elapsed=$elapsed proto=$(cat "$D/proto") log=$(tr '\n' ';' < "$TMP/vpn.log") st=$(cat "$STATUS")"
 fi
@@ -267,7 +267,7 @@ else
 	bad "fallback port defaults missing"
 fi
 
-# --- WireGuard is a Cardinal peer: commit waits, then switches to wg ---
+# --- WireGuard is a Cardinal peer: ProposeSwitch starts wg ---
 kill "$TLS_PID" 2>/dev/null || true
 TLS_PID=
 : > "$TMP/vpn.log"
@@ -302,7 +302,7 @@ TLS_PID=
 if [ "$(cat "$D/proto")" = wg ] \
    && grep -q '^switched wg' "$TMP/vpn.log" \
    && grep -q '"remote_protocol":"wireguard"' "$STATUS"; then
-	ok "Cardinal maps wireguard to the panel WireGuard client after the commit wait"
+	ok "Cardinal maps wireguard to the panel WireGuard client"
 else
 	bad "wireguard mapping: elapsed=$elapsed proto=$(cat "$D/proto") log=$(tr '\n' ';' < "$TMP/vpn.log") st=$(cat "$STATUS")"
 fi
@@ -402,7 +402,7 @@ TLS_PID=
 if [ "$(cat "$D/proto")" = hy2 ] && grep -q '^switched hy2' "$TMP/vpn.log" \
    && ! grep -q 'VPN is off' "$STATUS" \
    && ! grep -q 'no protocol passed health after 3 attempts' "$STATUS"; then
-	ok "a commit still switches after the old service dies during the wait"
+	ok "ProposeSwitch still starts the next protocol after the old service dies"
 else
 	bad "commit after death: proto=$(cat "$D/proto") up=$(cat "$D/active_up") log=$(tr '\n' ';' < "$TMP/vpn.log") st=$(cat "$STATUS" 2>/dev/null)"
 fi
@@ -521,13 +521,25 @@ CARDINAL_MOCK_SOCKS=127.0.0.1:$SOCKS \
 	"$BIN" mock-server >"$TMP/mock-prop.log" 2>&1 &
 MOCK_PID=$!
 sleep 0.3
+CARDINAL_MOCK_NO_COMMIT=1 CARDINAL_MOCK_TLS=1 CARDINAL_MOCK_CERT="$TMP/cert.pem" CARDINAL_MOCK_KEY="$TMP/key.pem" \
+CARDINAL_MOCK_BIND=127.0.0.1:$FALL CARDINAL_MOCK_TOKEN=$TOKEN \
+CARDINAL_MOCK_ACTIVE=vless CARDINAL_MOCK_NEXT=hysteria2 CARDINAL_MOCK_EPOCH=7 \
+	"$BIN" mock-server >"$TMP/tls-prop.log" 2>&1 &
+TLS_PID=$!
+sleep 0.2
 CARDINAL_IDLE_SECS=2 "$BIN" daemon >"$TMP/daemon-prop.log" 2>&1 &
 DAEMON_PID=$!
-sleep 2
+i=0
+while [ $i -lt 30 ]; do
+	grep -q '^switched hy2' "$TMP/vpn.log" && break
+	i=$((i+1)); sleep 0.2
+done
 kill "$DAEMON_PID" 2>/dev/null || true
 wait "$DAEMON_PID" 2>/dev/null || true
-if [ "$(cat "$D/proto")" = vless ] && ! grep -q '^switched hy2' "$TMP/vpn.log"; then
-	ok "an uncommitted proposal does not switch the router"
+kill "$TLS_PID" 2>/dev/null || true
+TLS_PID=
+if [ "$(cat "$D/proto")" = hy2 ] && grep -q '^switched hy2' "$TMP/vpn.log"; then
+	ok "an uncommitted proposal starts the next protocol"
 else
 	bad "proposal switch: proto=$(cat "$D/proto") log=$(tr '\n' ';' < "$TMP/vpn.log")"
 fi
@@ -635,7 +647,7 @@ EOF
 chmod 755 "$TMP/vpn.sh"
 echo 1 > "$D/active_up"
 
-# --- phase switched still waits until activate_at_ms ---
+# --- phase switched starts immediately and ignores activate_at_ms ---
 echo vless > "$D/proto"
 rm -f "$D/cardinal.released"
 : > "$TMP/vpn.log"
@@ -653,19 +665,17 @@ MOCK_PID=$!
 sleep 0.3
 CARDINAL_IDLE_SECS=2 "$BIN" daemon >"$TMP/daemon-wait.log" 2>&1 &
 DAEMON_PID=$!
-sleep 1
-early=$(cat "$D/proto")
 i=0
-while [ $i -lt 30 ]; do
+while [ $i -lt 20 ]; do
 	[ "$(cat "$D/proto")" = hy2 ] && break
 	i=$((i+1)); sleep 0.2
 done
 kill "$DAEMON_PID" 2>/dev/null || true
 wait "$DAEMON_PID" 2>/dev/null || true
-if [ "$early" = vless ] && [ "$(cat "$D/proto")" = hy2 ]; then
-	ok "phase switched waits for the remaining activate_at_ms before changing protocol"
+if [ "$(cat "$D/proto")" = hy2 ]; then
+	ok "phase switched starts the server protocol without waiting for activate_at_ms"
 else
-	bad "activate wait: early=$early proto=$(cat "$D/proto") log=$(tr '\n' ';' < "$TMP/vpn.log")"
+	bad "activate wait: proto=$(cat "$D/proto") log=$(tr '\n' ';' < "$TMP/vpn.log")"
 fi
 kill "$MOCK_PID" 2>/dev/null || true
 wait "$MOCK_PID" 2>/dev/null || true
@@ -910,20 +920,23 @@ if grep -q 'cardinal_wait_released' "$ROOT/files/etc/panel/vpn.sh" \
    && grep -q 'cardinal.released' "$ROOT/files/etc/panel/vpn.sh" \
    && grep -q 'xray-client" disable' "$ROOT/files/etc/panel/vpn.sh" \
    && grep -q 'CARDINAL_COORD' "$ROOT/files/etc/panel/vpn.sh" \
-   && grep -q 'cardinal-proto timed out' "$ROOT/files/etc/panel/vpn.sh" \
-   && grep -q 'CARDINAL_PROTO_BUDGET:-90' "$ROOT/files/etc/panel/vpn.sh" \
-   && grep -q 'Duration::from_secs(90)' "$ROOT/cardinal/src/client.rs"; then
+   && grep -q '( proto_switch "$2" )' "$ROOT/files/etc/panel/vpn.sh" \
+   && ! grep -q 'cardinal-proto timed out' "$ROOT/files/etc/panel/vpn.sh" \
+   && ! grep -q 'CARDINAL_PROTO_BUDGET' "$ROOT/files/etc/panel/vpn.sh" \
+   && ! grep -q 'CARDINAL_ACTIVATE_SECS' "$ROOT/cardinal/src/client.rs" \
+   && ! grep -q 'CARDINAL_CONFIRM_SECS' "$ROOT/cardinal/src/client.rs"; then
 	ok "release waits for services and coordinated activation keeps a persistent released state"
 else
 	bad "vpn.sh release/coord markers missing"
 fi
-if grep -q 'CARDINAL_PROBE_TIMEOUT:-4' "$ROOT/files/etc/panel/vpn.sh" \
-   && grep -q 'CARDINAL_DNS_TRIES:-2' "$ROOT/files/etc/panel/vpn.sh" \
-   && grep -q 'CARDINAL_START_WAIT:-8' "$ROOT/files/etc/panel/vpn.sh" \
-   && grep -q 'CARDINAL_OC_WAIT:-8' "$ROOT/files/etc/panel/vpn.sh"; then
-	ok "coordinated start, probe and DNS-check waits stay bounded during a switch"
+if ! grep -q 'CARDINAL_PROBE_TIMEOUT' "$ROOT/files/etc/panel/vpn.sh" \
+   && ! grep -q 'CARDINAL_DNS_TRIES' "$ROOT/files/etc/panel/vpn.sh" \
+   && ! grep -q 'CARDINAL_START_WAIT' "$ROOT/files/etc/panel/vpn.sh" \
+   && ! grep -q 'CARDINAL_OC_WAIT' "$ROOT/files/etc/panel/vpn.sh" \
+   && ! grep -q 'cardinal-activate' "$ROOT/files/etc/panel/vpn.sh"; then
+	ok "coordinated activation uses the normal start, probe and DNS-check waits"
 else
-	bad "coordinated wait scaling missing"
+	bad "shortened coordinated waits are still present"
 fi
 
 # poll returns promptly when the read timeout is WouldBlock
@@ -969,7 +982,7 @@ CARDINAL_MOCK_EPOCH=21 CARDINAL_MOCK_SOCKS=127.0.0.1:$SOCKS \
 	"$BIN" mock-server >"$TMP/mock-health.log" 2>&1 &
 MOCK_PID=$!
 sleep 0.3
-CARDINAL_IDLE_SECS=1 VPS_SYNC_ATTEMPT_PAUSE=0 CARDINAL_ACTIVATE_SECS=4 \
+CARDINAL_IDLE_SECS=1 VPS_SYNC_ATTEMPT_PAUSE=0 \
 	"$BIN" daemon >"$TMP/daemon-health.log" 2>&1 &
 DAEMON_PID=$!
 i=0
@@ -986,7 +999,9 @@ else
 	bad "health release: log=$(tr '\n' ';' < "$TMP/vpn.log") released=$( [ -f "$D/cardinal.released" ] && echo yes || echo no)"
 fi
 kill "$MOCK_PID" 2>/dev/null || true
+wait "$MOCK_PID" 2>/dev/null || true
 MOCK_PID=
+sleep 0.2
 
 # --- reset clears the attempted marker while a session is open ---
 echo vless > "$D/proto"
@@ -1070,110 +1085,5 @@ kill "$MOCK_PID" 2>/dev/null || true
 wait "$MOCK_PID" 2>/dev/null || true
 MOCK_PID=
 sleep 0.2
-
-# --- an expired confirmation window does not start a fresh 60s retry ---
-rm -f "$CARDINAL_MOCK_STATE"
-echo hy2 > "$D/proto"
-rm -f "$D/cardinal.released" "$D/tproxy.disabled"
-: > "$STATUS"
-past=$(python3 - <<'PY'
-import time
-print(int(time.time()*1000) - 1000)
-PY
-)
-rm -f "$CARDINAL_MOCK_STATE"
-CARDINAL_MOCK_TLS=1 CARDINAL_MOCK_CERT="$TMP/cert.pem" CARDINAL_MOCK_KEY="$TMP/key.pem" \
-CARDINAL_MOCK_BIND=127.0.0.1:$FALL CARDINAL_MOCK_TOKEN=$TOKEN CARDINAL_MOCK_ACTIVE=hysteria2 \
-CARDINAL_MOCK_EPOCH=23 CARDINAL_MOCK_PHASE=confirming CARDINAL_MOCK_DEADLINE_MS=$past \
-	"$BIN" mock-server >"$TMP/mock-window.log" 2>&1 &
-TLS_PID=$!
-sleep 0.4
-start=$(date +%s)
-CARDINAL_IDLE_SECS=2 CARDINAL_CONFIRM_SECS=60 "$BIN" daemon >"$TMP/daemon-window.log" 2>&1 &
-DAEMON_PID=$!
-i=0
-while [ $i -lt 40 ]; do
-	grep -q '"epoch":23' "$STATUS" 2>/dev/null && break
-	i=$((i+1)); sleep 0.2
-done
-end=$(date +%s)
-kill "$DAEMON_PID" 2>/dev/null || true
-wait "$DAEMON_PID" 2>/dev/null || true
-kill "$TLS_PID" 2>/dev/null || true
-TLS_PID=
-if grep -q '"epoch":23' "$STATUS" && [ $((end-start)) -lt 10 ]; then
-	ok "an expired confirmation window returns to following State"
-else
-	bad "confirm window: elapsed=$((end-start)) st=$(cat "$STATUS" 2>/dev/null) mock=$(cat "$TMP/mock-window.log") daemon=$(cat "$TMP/daemon-window.log")"
-fi
-kill "$MOCK_PID" 2>/dev/null || true
-MOCK_PID=
-
-# --- CommitSwitch uses the deadline remembered from ProposeSwitch ---
-: > "$TMP/vpn.log"
-echo naive > "$D/proto"
-rm -f "$D/cardinal.released" "$CARDINAL_MOCK_STATE" "$D/health-ok"
-cat > "$TMP/vpn.sh" <<EOF
-#!/bin/sh
-D="$D"
-log="$TMP/vpn.log"
-echo "\$*" >> "\$log"
-proto=\$(cat "\$D/proto" 2>/dev/null || echo naive)
-case "\$1" in
-  status)
-    echo inst_xray=1
-    echo inst_naive=1
-    echo active_up=1
-    echo proto=\$proto
-    ;;
-  health) echo ok ;;
-  release) echo release >> "\$log" ;;
-  cardinal-proto)
-    echo "\$2" > "\$D/proto"
-    rm -f "\$D/cardinal.released"
-    echo switched "\$2" >> "\$log"
-    echo "budget=\${CARDINAL_PROTO_BUDGET:-}" >> "\$log"
-    ;;
-esac
-EOF
-chmod 755 "$TMP/vpn.sh"
-soon=$(python3 - <<'PY'
-import time
-print(int(time.time()*1000) + 12000)
-PY
-)
-CARDINAL_MOCK_BIND=127.0.0.1:$PORT CARDINAL_MOCK_TOKEN=$TOKEN CARDINAL_MOCK_ACTIVE=naive \
-CARDINAL_MOCK_NEXT=vless CARDINAL_MOCK_EPOCH=31 CARDINAL_MOCK_WAIT=1 \
-CARDINAL_MOCK_DEADLINE_MS=$soon CARDINAL_MOCK_SOCKS=127.0.0.1:$SOCKS \
-	"$BIN" mock-server >"$TMP/mock-deadline.log" 2>&1 &
-MOCK_PID=$!
-sleep 0.3
-CARDINAL_MOCK_TLS=1 CARDINAL_MOCK_CERT="$TMP/cert.pem" CARDINAL_MOCK_KEY="$TMP/key.pem" \
-CARDINAL_MOCK_BIND=127.0.0.1:$FALL CARDINAL_MOCK_TOKEN=$TOKEN CARDINAL_MOCK_ACTIVE=naive \
-CARDINAL_MOCK_NEXT=vless CARDINAL_MOCK_EPOCH=31 CARDINAL_MOCK_DEADLINE_MS=$soon \
-	"$BIN" mock-server >"$TMP/tls-deadline.log" 2>&1 &
-TLS_PID=$!
-sleep 0.2
-# Drop the suite-wide short confirm override so a missing remembered deadline
-# would fall back to the local 90-second budget.
-env -u CARDINAL_CONFIRM_SECS -u CARDINAL_ACTIVATE_SECS "$BIN" daemon >"$TMP/daemon-deadline.log" 2>&1 &
-DAEMON_PID=$!
-i=0
-while [ $i -lt 40 ]; do
-	grep -q '^budget=' "$TMP/vpn.log" && break
-	i=$((i+1)); sleep 0.2
-done
-kill "$DAEMON_PID" 2>/dev/null || true
-wait "$DAEMON_PID" 2>/dev/null || true
-kill "$TLS_PID" 2>/dev/null || true
-TLS_PID=
-kill "$MOCK_PID" 2>/dev/null || true
-MOCK_PID=
-budget=$(sed -n 's/^budget=//p' "$TMP/vpn.log" | head -1)
-if [ -n "$budget" ] && [ "$budget" -ge 1 ] && [ "$budget" -le 12 ]; then
-	ok "CommitSwitch uses the deadline remembered from ProposeSwitch"
-else
-	bad "remembered deadline: budget=$budget log=$(tr '\n' ';' < "$TMP/vpn.log") mock=$(cat "$TMP/mock-deadline.log") daemon=$(cat "$TMP/daemon-deadline.log")"
-fi
 
 if [ "$fail" -eq 0 ]; then echo "All Cardinal v2 tests passed."; else echo "$fail Cardinal v2 test(s) failed." >&2; exit 1; fi

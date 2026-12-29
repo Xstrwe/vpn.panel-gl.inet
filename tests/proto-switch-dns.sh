@@ -250,7 +250,6 @@ out=$(env PATH="$TMP/bin:$PATH" VLESS_PANEL_DIR="$D" VLESS_INITD="$TMP/initd" \
 	VLESS_AU_STEER="$TMP/hooks/steer.sh" VLESS_AU_SKIP_XRAY_TEST=1 \
 	VLESS_AU_XRESTART="$TMP/hooks/xrestart-fail.sh" VLESS_AU_PROBE="$TMP/hooks/probe-ok.sh" \
 	VLESS_AU_DNSCHECK="$TMP/hooks/probe-ok.sh" VLESS_AU_NOLISTENCHECK=1 \
-	CARDINAL_PROTO_BUDGET=8 \
 	sh -c '"$0" release >/dev/null && "$0" cardinal-proto vless' "$SH" 2>"$TMP/err") || rc=$?
 if [ "$rc" != 0 ] && [ -f "$D/cardinal.released" ] \
    && ! grep -Eqx 'hysteria-client (start|restart)' "$TMP/svc.log" \
@@ -260,52 +259,20 @@ else
 	bad "coord fail: rc=$rc out=$out proto=$(cat "$D/proto") released=$( [ -f "$D/cardinal.released" ] && echo yes || echo no) log=$(tr '\n' ';' < "$TMP/svc.log") err=$(cat "$TMP/err")"
 fi
 
-# A coordinated timeout must kill the whole activation group and disable the target.
-echo hy2 > "$D/proto"
-touch "$TMP/hy.up"
-rm -f "$TMP/late-start" "$D/cardinal.released"
-cat > "$TMP/hooks/xrestart-slow.sh" <<EOF
-#!/bin/sh
-sleep 6
-echo late > "$TMP/late-start"
-echo "xray-client restart" >> "$TMP/svc.log"
-touch "$TMP/xray.up"
-exit 0
-EOF
-chmod 755 "$TMP/hooks/xrestart-slow.sh"
-: > "$TMP/svc.log"
-rc=0
-out=$(env PATH="$TMP/bin:$PATH" VLESS_PANEL_DIR="$D" VLESS_INITD="$TMP/initd" \
-	VLESS_HYSTERIA_DIR="$TMP/hysteria" VLESS_HYSTERIA_BIN="$TMP/bin/nslookup" \
-	VLESS_AURORA_SPLIT="$ROOT/files/usr/libexec/vpn-panel/aurora-split.sh" \
-	VLESS_AU_STEER="$TMP/hooks/steer.sh" VLESS_AU_SKIP_XRAY_TEST=1 \
-	VLESS_AU_XRESTART="$TMP/hooks/xrestart-slow.sh" VLESS_AU_PROBE="$TMP/hooks/probe-ok.sh" \
-	VLESS_AU_DNSCHECK="$TMP/hooks/probe-ok.sh" VLESS_AU_NOLISTENCHECK=1 \
-	CARDINAL_PROTO_BUDGET=2 CARDINAL_RELEASE_WAIT=4 \
-	"$SH" cardinal-proto vless 2>"$TMP/err") || rc=$?
-sleep 6
-if [ "$rc" != 0 ] && [ ! -f "$TMP/late-start" ] \
-   && grep -qx 'xray-client disable' "$TMP/svc.log"; then
-	ok "a coordinated timeout kills the activation group and disables the target"
+if grep -A12 '^cardinal-proto)' "$SH" | grep -q '( proto_switch "$2" )' \
+   && ! grep -q 'cardinal-activate' "$SH" \
+   && ! grep -q 'CARDINAL_PROTO_BUDGET' "$SH" \
+   && ! grep -q 'cardinal-proto timed out' "$SH"; then
+	ok "cardinal-proto runs the switch directly and cleans up a failed target"
 else
-	bad "coord timeout: rc=$rc late=$( [ -f "$TMP/late-start" ] && echo yes || echo no) log=$(tr '\n' ';' < "$TMP/svc.log") err=$(cat "$TMP/err")"
-fi
-
-if grep -A16 '^cardinal-activate)' "$SH" | grep -q 'CARDINAL_PROTO_BUDGET:-90' \
-   && grep -A16 '^cardinal-activate)' "$SH" | grep -q 'XRESTART_MAX' \
-   && ! grep -A16 '^cardinal-activate)' "$SH" | grep -q 'XSTART_WAIT=' \
-   && ! grep -A16 '^cardinal-activate)' "$SH" | grep -q 'STABLE_SECS=0' \
-   && grep -q 'setsid sh "$0" cardinal-activate' "$SH"; then
-	ok "cardinal-activate keeps the normal start limits and caps restarts at the remaining budget"
-else
-	bad "cardinal-activate limits missing"
+	bad "cardinal-proto direct switch missing"
 fi
 rc=0
-out=$(VLESS_PANEL_DIR="$D" "$SH" cardinal-activate bogus 2>"$TMP/err") || rc=$?
-if [ "$rc" != 0 ] && printf '%s' "$out" | grep -q 'cardinal-activate'; then
-	ok "cardinal-activate rejects an unknown protocol"
+out=$(VLESS_PANEL_DIR="$D" "$SH" cardinal-proto bogus 2>"$TMP/err") || rc=$?
+if [ "$rc" != 0 ] && printf '%s' "$out" | grep -q 'cardinal-proto'; then
+	ok "cardinal-proto rejects an unknown protocol"
 else
-	bad "cardinal-activate validation: rc=$rc err=$(cat "$TMP/err")"
+	bad "cardinal-proto validation: rc=$rc err=$(cat "$TMP/err")"
 fi
 
 if [ "$fail" -eq 0 ]; then echo "All protocol switch DNS tests passed."; else echo "$fail protocol switch DNS test(s) failed." >&2; exit 1; fi
