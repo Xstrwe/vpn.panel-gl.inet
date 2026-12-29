@@ -874,6 +874,40 @@ merge_proxy_cfg(){
   fi
 }
 
+cardinal_store_port(){ # $1 protocol, $2 port
+  _p=$2
+  case "$_p" in ''|*[!0-9]*) return 1;; esac
+  [ "$_p" -ge 1 ] && [ "$_p" -le 65535 ] || return 1
+  case "$1" in
+    vless)
+      [ -s "$D/link.txt" ] || return 1
+      sed -E "s#(@\\[[^]]+\\]|@[^:/?#]+):[0-9]+#\\1:$_p#" "$D/link.txt" > "$D/link.txt.port" && mv "$D/link.txt.port" "$D/link.txt"
+      ;;
+    hy2)
+      [ -s "$D/hy2.txt" ] || return 1
+      sed -E "s#(@\\[[^]]+\\]|@[^:/?#]+):[0-9]+#\\1:$_p#" "$D/hy2.txt" > /tmp/hy2.link && store_hy2 /tmp/hy2.link
+      ;;
+    naive)
+      [ -s "$D/naive.txt" ] || return 1
+      sed -E "s#(@\\[[^]]+\\]|@[^:/?#]+):[0-9]+#\\1:$_p#" "$D/naive.txt" > "$D/naive.txt.port" && store_naive "$D/naive.txt.port"
+      rm -f "$D/naive.txt.port"
+      ;;
+    wg)
+      [ -s "$D/wg.conf" ] || return 1
+      sed -E "s/^(Endpoint[[:space:]]*=[[:space:]]*\\[?[^]:]+\\]?):[0-9]+/\\1:$_p/" "$D/wg.conf" > "$D/wg.conf.port" && store_wg "$D/wg.conf.port"
+      rm -f "$D/wg.conf.port"
+      ;;
+    oc)
+      [ -s "$OCD/config.json" ] || return 1
+      _ocf=$(mktemp); chmod 600 "$_ocf"
+      printf 'server=%s\nport=%s\nuser=%s\npass=%s\nauthgroup=%s\nprotocol=%s\nservercert=%s\n' \
+        "$(oc_get server)" "$_p" "$(oc_get user)" "$(oc_get pass)" "$(oc_get authgroup)" "$(oc_get protocol)" "$(oc_get servercert)" > "$_ocf"
+      store_oc "$_ocf"; _rc=$?
+      rm -f "$_ocf"
+      return $_rc
+      ;;
+  esac
+}
 store_proto(){
   case "$1" in
     vless) store_vless "$2" ;;
@@ -1597,6 +1631,41 @@ reload-with) store_proto "$3" "$2"; is_native "$3" && { native_reload "$3" || er
 sockssave) store_proxy socks "$2"; vpn_off && SAVE_ONLY=1; gen $D/link.txt "$MODE" socks;;
 httpsave) store_proxy http "$2"; vpn_off && SAVE_ONLY=1; gen $D/link.txt "$MODE" http;;
 store) store_proto "$2" "$3"; echo OK;;
+cardinal-store) # $2 protocol, $3 mode-600 file; store only, do not start or switch
+  case "$2" in vless|hy2|naive|wg|oc) ;; *) err "cardinal-store vless|hy2|naive|wg|oc <file>";; esac
+  [ -f "$3" ] || err "cardinal-store needs a settings file"
+  if grep -q '^port=[0-9][0-9]*$' "$3" && [ "$(wc -l < "$3")" -le 1 ]; then
+    cardinal_store_port "$2" "$(sed -n 's/^port=//p' "$3")" || err "could not update the $2 port"
+    echo OK
+    exit 0
+  fi
+  if [ "$2" = oc ]; then
+    _ocf=$(mktemp)
+    chmod 600 "$_ocf"
+    _server=
+    while IFS= read -r _ln || [ -n "$_ln" ]; do
+      case "$_ln" in
+        openconnect\ *) continue;;
+        username=*) printf 'user=%s\n' "${_ln#username=}" >> "$_ocf";;
+        password=*) printf 'pass=%s\n' "${_ln#password=}" >> "$_ocf";;
+        server=*) _server=${_ln#server=}; printf '%s\n' "$_ln" >> "$_ocf";;
+        protocol=*|port=*|default_domain=*) printf '%s\n' "$_ln" >> "$_ocf";;
+      esac
+    done < "$3"
+    if [ -n "$_server" ] && [ "$_server" = "$(oc_get server)" ]; then
+      printf 'authgroup=%s\n' "$(oc_get authgroup)" >> "$_ocf"
+      printf 'servercert=%s\n' "$(oc_get servercert)" >> "$_ocf"
+    fi
+    if ! store_oc "$_ocf"; then
+      rm -f "$_ocf"
+      err "could not store the OpenConnect settings"
+    fi
+    rm -f "$_ocf"
+  else
+    store_proto "$2" "$3" || err "could not store the $2 settings"
+  fi
+  echo OK
+  ;;
 mergecfg) merge_proxy_cfg "$2" "$3" "$4" "$5"; echo OK;;
 release)
   # Stop every protocol's steering, DNS and service. Leave the recorded protocol.

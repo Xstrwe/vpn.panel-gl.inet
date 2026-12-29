@@ -42,7 +42,7 @@ impl FrameState {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct StateMsg {
     pub epoch: u64,
     pub phase: String,
@@ -52,9 +52,11 @@ pub struct StateMsg {
     pub deadline_ms: u64,
     pub activate_at_ms: u64,
     pub in_tunnel_address: String,
+    pub protocol_port: u16,
+    pub client_profile: String,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct ProposeMsg {
     pub epoch: u64,
     pub current_protocol: String,
@@ -62,9 +64,11 @@ pub struct ProposeMsg {
     pub wait_seconds: u16,
     pub deadline_ms: u64,
     pub in_tunnel_address: String,
+    pub protocol_port: u16,
+    pub client_profile: String,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct CommitMsg {
     pub epoch: u64,
     pub current_protocol: String,
@@ -72,6 +76,63 @@ pub struct CommitMsg {
     pub wait_seconds: u16,
     pub activate_at_ms: u64,
     pub in_tunnel_address: String,
+    pub protocol_port: u16,
+    pub client_profile: String,
+}
+
+fn redact_profile(profile: &str) -> &'static str {
+    if profile.is_empty() {
+        ""
+    } else {
+        "<redacted>"
+    }
+}
+
+impl std::fmt::Debug for StateMsg {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StateMsg")
+            .field("epoch", &self.epoch)
+            .field("phase", &self.phase)
+            .field("active_protocol", &self.active_protocol)
+            .field("next_protocol", &self.next_protocol)
+            .field("wait_seconds", &self.wait_seconds)
+            .field("deadline_ms", &self.deadline_ms)
+            .field("activate_at_ms", &self.activate_at_ms)
+            .field("in_tunnel_address", &self.in_tunnel_address)
+            .field("protocol_port", &self.protocol_port)
+            .field("client_profile", &redact_profile(&self.client_profile))
+            .finish()
+    }
+}
+
+impl std::fmt::Debug for ProposeMsg {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ProposeMsg")
+            .field("epoch", &self.epoch)
+            .field("current_protocol", &self.current_protocol)
+            .field("next_protocol", &self.next_protocol)
+            .field("wait_seconds", &self.wait_seconds)
+            .field("deadline_ms", &self.deadline_ms)
+            .field("in_tunnel_address", &self.in_tunnel_address)
+            .field("protocol_port", &self.protocol_port)
+            .field("client_profile", &redact_profile(&self.client_profile))
+            .finish()
+    }
+}
+
+impl std::fmt::Debug for CommitMsg {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CommitMsg")
+            .field("epoch", &self.epoch)
+            .field("current_protocol", &self.current_protocol)
+            .field("next_protocol", &self.next_protocol)
+            .field("wait_seconds", &self.wait_seconds)
+            .field("activate_at_ms", &self.activate_at_ms)
+            .field("in_tunnel_address", &self.in_tunnel_address)
+            .field("protocol_port", &self.protocol_port)
+            .field("client_profile", &redact_profile(&self.client_profile))
+            .finish()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -228,6 +289,27 @@ fn put_str(buf: &mut Vec<u8>, s: &str) {
     buf.extend_from_slice(b);
 }
 
+fn put_settings(buf: &mut Vec<u8>, addr: &str, port: u16, profile: &str) {
+    if port == 0 && profile.is_empty() {
+        if !addr.is_empty() {
+            put_str(buf, addr);
+        }
+        return;
+    }
+    put_str(buf, addr);
+    put_u16(buf, port);
+    if !profile.is_empty() {
+        put_str(buf, profile);
+    }
+}
+
+fn take_settings(c: &mut Cursor<'_>) -> io::Result<(String, u16, String)> {
+    let addr = c.optional_string()?;
+    let port = if c.remaining() >= 2 { c.u16()? } else { 0 };
+    let profile = c.optional_string()?;
+    Ok((addr, port, profile))
+}
+
 pub fn encode_body(msg: &Message) -> Vec<u8> {
     let mut body = Vec::new();
     match msg {
@@ -246,9 +328,12 @@ pub fn encode_body(msg: &Message) -> Vec<u8> {
             put_u16(&mut body, s.wait_seconds);
             put_u64(&mut body, s.deadline_ms);
             put_u64(&mut body, s.activate_at_ms);
-            if !s.in_tunnel_address.is_empty() {
-                put_str(&mut body, &s.in_tunnel_address);
-            }
+            put_settings(
+                &mut body,
+                &s.in_tunnel_address,
+                s.protocol_port,
+                &s.client_profile,
+            );
         }
         Message::Propose(p) => {
             put_u64(&mut body, p.epoch);
@@ -256,9 +341,12 @@ pub fn encode_body(msg: &Message) -> Vec<u8> {
             put_str(&mut body, &p.next_protocol);
             put_u16(&mut body, p.wait_seconds);
             put_u64(&mut body, p.deadline_ms);
-            if !p.in_tunnel_address.is_empty() {
-                put_str(&mut body, &p.in_tunnel_address);
-            }
+            put_settings(
+                &mut body,
+                &p.in_tunnel_address,
+                p.protocol_port,
+                &p.client_profile,
+            );
         }
         Message::Commit(c) => {
             put_u64(&mut body, c.epoch);
@@ -266,9 +354,12 @@ pub fn encode_body(msg: &Message) -> Vec<u8> {
             put_str(&mut body, &c.next_protocol);
             put_u16(&mut body, c.wait_seconds);
             put_u64(&mut body, c.activate_at_ms);
-            if !c.in_tunnel_address.is_empty() {
-                put_str(&mut body, &c.in_tunnel_address);
-            }
+            put_settings(
+                &mut body,
+                &c.in_tunnel_address,
+                c.protocol_port,
+                &c.client_profile,
+            );
         }
         Message::ReportFailure(r) => {
             put_u64(&mut body, r.epoch);
@@ -356,36 +447,68 @@ pub fn decode_message(typ: u8, body: &[u8]) -> io::Result<Message> {
         MSG_GET_STATE => Message::GetState {
             client: c.string()?,
         },
-        MSG_STATE => Message::State(StateMsg {
-            epoch: c.u64()?,
-            phase: c.string()?,
-            active_protocol: c.string()?,
-            next_protocol: c.string()?,
-            wait_seconds: c.u16()?,
-            deadline_ms: c.u64()?,
-            activate_at_ms: c.u64()?,
-            in_tunnel_address: c.optional_string()?,
-        }),
-        MSG_PROPOSE => Message::Propose(ProposeMsg {
-            epoch: c.u64()?,
-            current_protocol: c.string()?,
-            next_protocol: c.string()?,
-            wait_seconds: c.u16()?,
-            deadline_ms: c.u64()?,
-            in_tunnel_address: c.optional_string()?,
-        }),
+        MSG_STATE => {
+            let epoch = c.u64()?;
+            let phase = c.string()?;
+            let active_protocol = c.string()?;
+            let next_protocol = c.string()?;
+            let wait_seconds = c.u16()?;
+            let deadline_ms = c.u64()?;
+            let activate_at_ms = c.u64()?;
+            let (in_tunnel_address, protocol_port, client_profile) = take_settings(&mut c)?;
+            Message::State(StateMsg {
+                epoch,
+                phase,
+                active_protocol,
+                next_protocol,
+                wait_seconds,
+                deadline_ms,
+                activate_at_ms,
+                in_tunnel_address,
+                protocol_port,
+                client_profile,
+            })
+        }
+        MSG_PROPOSE => {
+            let epoch = c.u64()?;
+            let current_protocol = c.string()?;
+            let next_protocol = c.string()?;
+            let wait_seconds = c.u16()?;
+            let deadline_ms = c.u64()?;
+            let (in_tunnel_address, protocol_port, client_profile) = take_settings(&mut c)?;
+            Message::Propose(ProposeMsg {
+                epoch,
+                current_protocol,
+                next_protocol,
+                wait_seconds,
+                deadline_ms,
+                in_tunnel_address,
+                protocol_port,
+                client_profile,
+            })
+        }
         MSG_ACK => Message::Ack {
             epoch: c.u64()?,
             client: c.string()?,
         },
-        MSG_COMMIT => Message::Commit(CommitMsg {
-            epoch: c.u64()?,
-            current_protocol: c.string()?,
-            next_protocol: c.string()?,
-            wait_seconds: c.u16()?,
-            activate_at_ms: c.u64()?,
-            in_tunnel_address: c.optional_string()?,
-        }),
+        MSG_COMMIT => {
+            let epoch = c.u64()?;
+            let current_protocol = c.string()?;
+            let next_protocol = c.string()?;
+            let wait_seconds = c.u16()?;
+            let activate_at_ms = c.u64()?;
+            let (in_tunnel_address, protocol_port, client_profile) = take_settings(&mut c)?;
+            Message::Commit(CommitMsg {
+                epoch,
+                current_protocol,
+                next_protocol,
+                wait_seconds,
+                activate_at_ms,
+                in_tunnel_address,
+                protocol_port,
+                client_profile,
+            })
+        }
         MSG_REPORT_FAILURE => Message::ReportFailure(ReportFailureMsg {
             epoch: c.u64()?,
             client: c.string()?,
@@ -609,6 +732,8 @@ mod tests {
                     deadline_ms: 0,
                     activate_at_ms: 0,
                     in_tunnel_address: String::new(),
+                    protocol_port: 0,
+                    client_profile: String::new(),
                 }),
             )
             .unwrap();
@@ -632,6 +757,65 @@ mod tests {
             other => panic!("unexpected {other:?}"),
         }
         server.join().unwrap();
+    }
+
+    #[test]
+    fn settings_stay_absent_or_roundtrip_after_the_tunnel_address() {
+        let plain = Message::State(StateMsg {
+            epoch: 1,
+            phase: "idle".into(),
+            active_protocol: "vless".into(),
+            next_protocol: String::new(),
+            wait_seconds: 0,
+            deadline_ms: 0,
+            activate_at_ms: 0,
+            in_tunnel_address: String::new(),
+            protocol_port: 0,
+            client_profile: String::new(),
+        });
+        let encoded = encode_body(&plain);
+        assert!(encoded.ends_with(&0u64.to_be_bytes()));
+        let Message::State(decoded) = decode_message(MSG_STATE, &encoded).unwrap() else {
+            panic!("state");
+        };
+        assert_eq!(decoded.protocol_port, 0);
+        assert!(decoded.client_profile.is_empty());
+
+        let full = Message::Propose(ProposeMsg {
+            epoch: 2,
+            current_protocol: "naive".into(),
+            next_protocol: "vless".into(),
+            wait_seconds: 1,
+            deadline_ms: 0,
+            in_tunnel_address: String::new(),
+            protocol_port: 443,
+            client_profile: "{\"protocol\":\"vless\"}".into(),
+        });
+        let encoded = encode_body(&full);
+        let Message::Propose(decoded) = decode_message(MSG_PROPOSE, &encoded).unwrap() else {
+            panic!("propose");
+        };
+        assert_eq!(decoded.protocol_port, 443);
+        assert_eq!(decoded.client_profile, "{\"protocol\":\"vless\"}");
+        let shown = format!("{decoded:?}");
+        assert!(shown.contains("<redacted>"));
+        assert!(!shown.contains("vless\"}"));
+
+        let commit = Message::Commit(CommitMsg {
+            epoch: 3,
+            current_protocol: "vless".into(),
+            next_protocol: "hysteria2".into(),
+            wait_seconds: 0,
+            activate_at_ms: 0,
+            in_tunnel_address: "127.0.0.1:17892".into(),
+            protocol_port: 8443,
+            client_profile: String::new(),
+        });
+        let Message::Commit(decoded) = decode_message(MSG_COMMIT, &encode_body(&commit)).unwrap() else {
+            panic!("commit");
+        };
+        assert_eq!(decoded.protocol_port, 8443);
+        assert!(decoded.client_profile.is_empty());
     }
 
     #[test]

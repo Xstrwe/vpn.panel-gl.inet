@@ -65,6 +65,8 @@ fn report_reply(plan: &Arc<Mutex<MockPlan>>, report: &crate::proto::ReportFailur
             wait_seconds: 0,
             activate_at_ms: 0,
             in_tunnel_address: state.in_tunnel_address.clone(),
+            protocol_port: state.protocol_port,
+            client_profile: state.client_profile.clone(),
         };
         return (state, Some(commit));
     }
@@ -80,6 +82,8 @@ fn report_reply(plan: &Arc<Mutex<MockPlan>>, report: &crate::proto::ReportFailur
             wait_seconds: 0,
             activate_at_ms: 0,
             in_tunnel_address: plan.state.in_tunnel_address.clone(),
+                        protocol_port: plan.state.protocol_port,
+                        client_profile: plan.state.client_profile.clone(),
         };
         return (state, Some(commit));
     }
@@ -144,6 +148,8 @@ fn handle(mut stream: TcpStream, psk: [u8; 32], plan: Arc<Mutex<MockPlan>>, log:
                         wait_seconds: 0,
                         activate_at_ms: 0,
                         in_tunnel_address: state.in_tunnel_address.clone(),
+            protocol_port: state.protocol_port,
+            client_profile: state.client_profile.clone(),
                     };
                     let _ = write_frame(&mut stream, &keys.s2c, &mut frames, &Message::Commit(commit));
                 }
@@ -321,6 +327,8 @@ fn handle_stream<S: Read + Write>(
                         wait_seconds: 0,
                         activate_at_ms: 0,
                         in_tunnel_address: state.in_tunnel_address.clone(),
+            protocol_port: state.protocol_port,
+            client_profile: state.client_profile.clone(),
                     };
                     let _ = write_frame(stream, &keys.s2c, &mut frames, &Message::Commit(commit));
                 }

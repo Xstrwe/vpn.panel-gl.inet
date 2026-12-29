@@ -1,4 +1,5 @@
 use crate::config::Config;
+use crate::profile::apply_settings;
 use crate::proto::{
     client_handshake, derive_psk, read_frame, read_frame_buf, write_frame, ClientStatusMsg,
     CommitMsg, FrameState, Message, PollClientMsg, ProposeMsg, ReportFailureMsg, SessionKeys,
@@ -67,6 +68,8 @@ struct Session {
     frames: FrameState,
     via: &'static str,
     rx: Vec<u8>,
+    url: String,
+    token: String,
 }
 
 fn now_iso() -> String {
@@ -290,6 +293,38 @@ fn launch_candidate(cfg: &Config, local: &str) -> bool {
         .status()
         .map(|s| s.success())
         .unwrap_or(false)
+}
+
+fn sync_still_current(cfg: &Config, sess: &Session) -> bool {
+    let fresh = Config::load();
+    fresh.enabled && fresh.base_url == sess.url && fresh.token == sess.token && cfg.enabled
+}
+
+fn apply_message_settings(
+    cfg: &Config,
+    sess: &Session,
+    remote: &str,
+    port: u16,
+    profile: &str,
+) -> io::Result<bool> {
+    if !sync_still_current(cfg, sess) {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "sync settings changed",
+        ));
+    }
+    apply_settings(cfg, &sess.url, &sess.token, remote, port, profile, &cfg.host())
+}
+
+fn restart_if_settings_changed(cfg: &Config, remote: &str, changed: bool, cycle: &FailureCycle) {
+    if !changed || cycle.active || cycle.waiting {
+        return;
+    }
+    let local = st_get(&vpn_status(cfg), "proto").to_string();
+    if local.is_empty() || remote_proto(&local) != remote || !service_up(cfg, &local) {
+        return;
+    }
+    let _ = Command::new(&cfg.vpn_sh).arg("restart").status();
 }
 
 fn switch_proto(cfg: &Config, local: &str) -> bool {
@@ -1004,6 +1039,8 @@ fn open_tunnel_session(
         frames,
         via: "tunnel",
         rx: Vec::new(),
+        url: cfg.base_url.clone(),
+        token: cfg.token.clone(),
     })
 }
 
@@ -1018,6 +1055,8 @@ fn open_fallback(cfg: &Config, timeout: Duration) -> io::Result<Session> {
         frames,
         via: "fallback",
         rx: Vec::new(),
+        url: cfg.base_url.clone(),
+        token: cfg.token.clone(),
     })
 }
 
@@ -1440,6 +1479,8 @@ fn reconcile_committed(
         wait_seconds: state.wait_seconds,
         activate_at_ms: state.activate_at_ms,
         in_tunnel_address: state.in_tunnel_address.clone(),
+        protocol_port: state.protocol_port,
+        client_profile: state.client_profile.clone(),
     };
     let wait = commit.wait_seconds;
     // Record the attempt only after activation was actually tried. A user-off
@@ -1591,6 +1632,8 @@ fn session_loop(
         deadline_ms: 0,
         activate_at_ms: 0,
         in_tunnel_address: String::new(),
+        protocol_port: 0,
+        client_profile: String::new(),
     };
     let idle = if once {
         Duration::from_secs(3)
@@ -1614,6 +1657,9 @@ fn session_loop(
             if cycle.pending_report && sess.via == "fallback" {
                 let _ = send_report_failure(cfg, &mut sess, cycle, idle);
             }
+        }
+        if !once && !sync_still_current(cfg, &sess) {
+            return Ok(last);
         }
         if !once && user_vpn_off(cfg) {
             cycle.clear();
@@ -1676,6 +1722,17 @@ fn session_loop(
                     }
                     if cycle.exhausted && s.epoch != cycle.epoch {
                         cycle.clear_keep_working();
+                    }
+                    let changed = apply_message_settings(
+                        cfg,
+                        &sess,
+                        &s.active_protocol,
+                        s.protocol_port,
+                        &s.client_profile,
+                    )?;
+                    let switching = matches!(s.phase.as_str(), "proposing" | "committing");
+                    if !switching {
+                        restart_if_settings_changed(cfg, &s.active_protocol, changed, cycle);
                     }
                     if !cycle.waiting && health_ok(cfg) {
                         let proto = st_get(&vpn_status(cfg), "proto").to_string();
@@ -1779,6 +1836,13 @@ fn session_loop(
                     if leave_waiting_for(cycle, p.epoch, &p.next_protocol) {
                         cycle.clear_keep_working();
                     }
+                    apply_message_settings(
+                        cfg,
+                        &sess,
+                        &p.next_protocol,
+                        p.protocol_port,
+                        &p.client_profile,
+                    )?;
                     if cycle.waiting && p.next_protocol == cycle.started {
                         // Release and acknowledge only. The normal connect waits
                         // for CommitSwitch or a settled State.
@@ -1819,6 +1883,13 @@ fn session_loop(
                     if leave_waiting_for(cycle, c.epoch, &c.next_protocol) {
                         cycle.clear_keep_working();
                     }
+                    apply_message_settings(
+                        cfg,
+                        &sess,
+                        &c.next_protocol,
+                        c.protocol_port,
+                        &c.client_profile,
+                    )?;
                     if cycle.waiting && c.next_protocol == cycle.started {
                         if connect_started(cfg, &mut sess, cycle, &c.in_tunnel_address, idle) {
                             sess.stream.set_timeouts(poll);

@@ -1,6 +1,7 @@
 mod client;
 mod config;
 mod mock;
+mod profile;
 mod proto;
 
 use crate::proto::{CommitMsg, ProposeMsg, StateMsg};
@@ -55,6 +56,8 @@ fn main() {
                         .and_then(|v| v.parse().ok())
                         .unwrap_or(0),
                     in_tunnel_address: env::var("CARDINAL_MOCK_INTUNNEL").unwrap_or_default(),
+                    protocol_port: env::var("CARDINAL_MOCK_PORT").ok().and_then(|v| v.parse().ok()).unwrap_or(0),
+                    client_profile: env::var("CARDINAL_MOCK_PROFILE").unwrap_or_default(),
                 },
                 propose: if next.is_empty() {
                     None
@@ -66,6 +69,8 @@ fn main() {
                         wait_seconds: wait,
                         deadline_ms: 0,
                         in_tunnel_address: env::var("CARDINAL_MOCK_INTUNNEL").unwrap_or_default(),
+                    protocol_port: env::var("CARDINAL_MOCK_PORT").ok().and_then(|v| v.parse().ok()).unwrap_or(0),
+                    client_profile: env::var("CARDINAL_MOCK_PROFILE").unwrap_or_default(),
                     })
                 },
                 commit: if next.is_empty()
@@ -80,6 +85,8 @@ fn main() {
                         wait_seconds: 0,
                         activate_at_ms: 0,
                         in_tunnel_address: env::var("CARDINAL_MOCK_INTUNNEL").unwrap_or_default(),
+                    protocol_port: env::var("CARDINAL_MOCK_PORT").ok().and_then(|v| v.parse().ok()).unwrap_or(0),
+                    client_profile: env::var("CARDINAL_MOCK_PROFILE").unwrap_or_default(),
                     })
                 },
                 commit_delay_ms: 50,

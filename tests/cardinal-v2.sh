@@ -1530,4 +1530,89 @@ kill "$TLS_PID" "$MOCK_PID" 2>/dev/null || true
 TLS_PID=
 MOCK_PID=
 
+# --- cardinal-store writes each profile format and does not start a service ---
+ST=$TMP/store
+mkdir -p "$ST/panel" "$ST/hy" "$ST/na" "$ST/oc" "$ST/initd"
+cp "$ROOT/files/etc/xray/hy2.uc" "$ST/panel/hy2.uc" 2>/dev/null || true
+if [ -x /tmp/ucode-build/ucode ]; then
+	mkdir -p "$ST/bin"
+	cat > "$ST/bin/ucode" <<'EOF'
+#!/bin/sh
+LD_LIBRARY_PATH=/tmp/ucode-build exec /tmp/ucode-build/ucode -L /tmp/ucode-build "$@"
+EOF
+	chmod 755 "$ST/bin/ucode"
+fi
+store_env() {
+	env PATH="$ST/bin:$PATH" VLESS_PANEL_DIR="$ST/panel" VLESS_HYSTERIA_DIR="$ST/hy" \
+		VLESS_NAIVE_DIR="$ST/na" VLESS_OC_DIR="$ST/oc" VLESS_INITD="$ST/initd" \
+		VLESS_AU_SKIP_XRAY_TEST=1 "$ROOT/files/etc/panel/vpn.sh" cardinal-store "$@"
+}
+printf 'vless://11111111-2222-3333-4444-555555555555@192.0.2.10:443?security=none&type=tcp#n\n' > "$ST/vless"
+printf 'hysteria2://secret@192.0.2.10:8443?sni=hy.example#n\n' > "$ST/hy2"
+printf 'naive+https://user:pass@192.0.2.10:443#n\n' > "$ST/naive"
+cat > "$ST/wg" <<'EOF'
+[Interface]
+PrivateKey = AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEE=
+Address = 10.8.0.2/32
+
+[Peer]
+PublicKey = AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEA=
+AllowedIPs = 0.0.0.0/0
+Endpoint = 192.0.2.40:51820
+# Andromeda-QUIC-Port = 443
+EOF
+cat > "$ST/oc.snippet" <<'EOF'
+protocol=anyconnect
+server=192.0.2.50
+port=443
+username=alice
+password=p=ass
+openconnect --protocol=anyconnect
+EOF
+chmod 600 "$ST/vless" "$ST/hy2" "$ST/naive" "$ST/wg" "$ST/oc.snippet"
+if store_env vless "$ST/vless" >/dev/null && grep -q '192.0.2.10:443' "$ST/panel/link.txt" \
+   && store_env hy2 "$ST/hy2" >/dev/null && grep -q 'hysteria2://' "$ST/panel/hy2.txt" \
+   && store_env naive "$ST/naive" >/dev/null && grep -q 'naive+https://' "$ST/panel/naive.txt" \
+   && store_env wg "$ST/wg" >/dev/null && grep -q 'Andromeda-QUIC-Port' "$ST/panel/wg.conf" \
+   && store_env oc "$ST/oc.snippet" >/dev/null && [ "$(jq -r .user "$ST/oc/config.json")" = alice ] \
+   && [ "$(jq -r .pass "$ST/oc/config.json")" = 'p=ass' ]; then
+	ok "cardinal-store saves vless, hysteria2, naive, wireguard and openconnect without starting them"
+else
+	bad "cardinal-store formats"
+fi
+
+# --- sync off does not apply a Cardinal profile ---
+: > "$TMP/vpn.log"
+echo 'vless://keep@192.0.2.10:443' > "$D/link.txt"
+cat > "$TMP/vpn.sh" <<EOF
+#!/bin/sh
+echo "\$*" >> "$TMP/vpn.log"
+case "\$1" in
+  status) echo proto=vless; echo running=1; echo active_up=1 ;;
+  health) echo ok ;;
+  cardinal-store) echo stored >> "$TMP/vpn.log" ;;
+esac
+EOF
+chmod 755 "$TMP/vpn.sh"
+sed -i 's/^ENABLED=1/ENABLED=0/' "$CONF"
+CARDINAL_MOCK_PROFILE='{"protocol":"vless","port":443,"format":"uri","config":"vless://new@cardinal.invalid:443","host":""}' \
+CARDINAL_MOCK_PORT=443 CARDINAL_MOCK_BIND=127.0.0.1:$PORT CARDINAL_MOCK_TOKEN=$TOKEN \
+CARDINAL_MOCK_ACTIVE=vless CARDINAL_MOCK_EPOCH=91 CARDINAL_MOCK_SOCKS=127.0.0.1:$SOCKS \
+	"$BIN" mock-server >"$TMP/mock-sync.err" 2>&1 &
+MOCK_PID=$!
+sleep 0.2
+CARDINAL_IDLE_SECS=1 "$BIN" daemon >"$TMP/daemon-sync.log" 2>&1 &
+DAEMON_PID=$!
+sleep 1
+kill "$DAEMON_PID" 2>/dev/null || true
+wait "$DAEMON_PID" 2>/dev/null || true
+if ! grep -q '^stored' "$TMP/vpn.log" && grep -q 'keep@192.0.2.10' "$D/link.txt"; then
+	ok "sync turned off does not store a Cardinal client profile"
+else
+	bad "sync-off store: log=$(tr '\n' ';' < "$TMP/vpn.log")"
+fi
+kill "$MOCK_PID" 2>/dev/null || true
+MOCK_PID=
+sed -i 's/^ENABLED=0/ENABLED=1/' "$CONF"
+
 if [ "$fail" -eq 0 ]; then echo "All Cardinal v2 tests passed."; else echo "$fail Cardinal v2 test(s) failed." >&2; exit 1; fi
