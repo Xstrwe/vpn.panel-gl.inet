@@ -194,6 +194,14 @@ nat_start(){
     oc) OCEN=$2; oc_restart;;
   esac
 }
+nat_restore_steer(){ # $1 space-separated protocols whose steering was removed
+  for _r in $1; do
+    case "$_r" in
+      xray) [ -f "$D/tproxy.disabled" ] || au_tproxy;;
+      hy2|naive|wg|oc) nat_steer "$_r" up || true;;
+    esac
+  done
+}
 nat_steer(){ # $1 proto, $2 up|down
   nat_set "$1"
   if [ "$2" = up ]; then
@@ -265,9 +273,36 @@ nat_activate(){
     return 1
   fi
   nat_listening "$1" || { NERR="$NNAME is running without its transparent listener (old config?): save the link again"; return 1; }
-  nat_steer "$1" up || { NERR="could not set up the $NNAME steering rules"; return 1; }
+  # The previous protocol's DNS redirect can sit ahead of the new one. Drop only
+  # those other steering rules, and leave the other services running.
+  _removed=""
+  if nft list table inet xray >/dev/null 2>&1; then
+    $D/tproxy.sh down >/dev/null 2>&1 || true
+    _removed="$_removed xray"
+  fi
+  for _q in hy2 naive wg oc; do
+    [ "$_q" = "$1" ] && continue
+    nat_set "$_q"
+    case "$_q" in
+      hy2) nft list table inet aurora_hy >/dev/null 2>&1 || continue;;
+      naive) nft list table inet aurora_nv >/dev/null 2>&1 || continue;;
+      wg) nft list table inet aurora_wg >/dev/null 2>&1 || continue;;
+      oc) nft list table inet aurora_oc >/dev/null 2>&1 || continue;;
+    esac
+    nat_steer "$_q" down || true
+    _removed="$_removed $_q"
+  done
+  nat_set "$1"
+  if ! nat_steer "$1" up; then
+    nat_restore_steer "$_removed"
+    nat_set "$1"
+    NERR="could not set up the $NNAME steering rules"
+    return 1
+  fi
   if ! nat_dns_check; then
     nat_steer "$1" down
+    nat_restore_steer "$_removed"
+    nat_set "$1"
     NERR="DNS does not work through $NNAME"
     return 1
   fi

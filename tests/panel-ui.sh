@@ -1027,7 +1027,7 @@ fi
 echo wg > "$D/proto"; nreset
 o=$(nenv env VLESS_AU_DNSCHECK="$TMP/hooks/probe-fail.sh" "$SH" proto hy2 2>&1 || true)
 if printf '%s\n' "$o" | grep -q '^ERROR: DNS does not work through Hysteria' && [ "$(cat "$D/proto")" = wg ] \
-   && [ "$(tail -1 "$D/steer.log")" = "hy down" ] && grep -qx 'hy up' "$D/steer.log"; then
+   && grep -qx 'hy up' "$D/steer.log" && grep -qx 'hy down' "$D/steer.log" && grep -qx 'wg up' "$D/steer.log"; then
 	ok "DNS is verified after steering is on; a failure switches that protocol's steering off again"
 else
 	bad "dns check ($o | $(tr '\n' ';' < "$D/steer.log" 2>/dev/null))"
