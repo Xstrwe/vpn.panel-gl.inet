@@ -1,0 +1,3 @@
+# Sourced by vpnc-script. Do not change its variables or exit.
+[ "${TUNDEV:-}" = oc-aurora ] || return 0
+/usr/libexec/vpn-panel/oc-dns.sh up

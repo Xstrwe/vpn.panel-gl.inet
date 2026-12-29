@@ -9,6 +9,7 @@ USE_PROCD=1
 
 OCD=${AURORA_OC_DIR:-/etc/openconnect}
 OCRUN=${AURORA_OC_RUN:-/usr/libexec/vpn-panel/oc-run.sh}
+OCDNS=${AURORA_OC_DNS:-/usr/libexec/vpn-panel/oc-dns.sh}
 
 start_service() {
 	[ -s "$OCD/config.json" ] || { echo "OpenConnect settings are not saved ($OCD/config.json)" >&2; return 1; }
@@ -28,5 +29,7 @@ service_stopped() {
 	ip rule del oif oc-aurora lookup 881 2>/dev/null
 	ip rule del fwmark 0x5b000000/0xff000000 lookup 881 2>/dev/null
 	ip route flush table 881 2>/dev/null
+	# If openconnect died without the disconnect hook, restore the previous resolver.
+	[ -x "$OCDNS" ] && "$OCDNS" down >/dev/null 2>&1 || true
 	return 0
 }

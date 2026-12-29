@@ -175,6 +175,7 @@ nat_dns_check(){
   if [ -n "${VLESS_AU_DNSCHECK:-}" ]; then sh "$VLESS_AU_DNSCHECK"; return $?; fi
   _n=0
   while [ $_n -lt 4 ]; do
+    killall -HUP dnsmasq >/dev/null 2>&1 || true
     nslookup www.google.com 127.0.0.1 2>/dev/null | awk '/^Name:/{n=1} n&&/^Address/{f=1} END{exit !f}' && return 0
     _n=$((_n+1)); sleep 2
   done
@@ -1214,11 +1215,12 @@ oc_restart(){
     return 3
   fi
   [ "${OCEN:-1}" = 0 ] || "$INITD/openconnect-client" enable >>"$oc_errf" 2>&1 || true
+  rm -f "${AURORA_OC_DNS_READY:-/tmp/aurora-oc-dns.ready}"
   "$INITD/openconnect-client" restart >>"$oc_errf" 2>&1 || true
   _n=0
   _oc_wait=${VLESS_OC_WAIT:-25}
   while [ "$_n" -lt "$_oc_wait" ]; do
-    oc_up && return 0
+    oc_up && [ -f "${AURORA_OC_DNS_READY:-/tmp/aurora-oc-dns.ready}" ] && return 0
     sleep 1; _n=$((_n+1))
   done
   logread -e openconnect 2>/dev/null | tail -n 2 | sed 's/^.*openconnect[^:]*: //' >> "$oc_errf"

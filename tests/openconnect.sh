@@ -32,8 +32,8 @@ for s in xray-client naive-client hysteria-client wireguard-client openconnect-c
 #!/bin/sh
 echo "$s \$1" >> "$TMP/calls.log"
 case "\$1" in
-  start|restart) echo "$s" >> "$TMP/up.state" ;;
-  stop) grep -v "^$s\$" "$TMP/up.state" > "$TMP/up.tmp" 2>/dev/null; mv "$TMP/up.tmp" "$TMP/up.state" ;;
+  start|restart) echo "$s" >> "$TMP/up.state"; [ "$s" = openconnect-client ] && : > "$TMP/oc-dns.ready" ;;
+  stop) grep -v "^$s\$" "$TMP/up.state" > "$TMP/up.tmp" 2>/dev/null; mv "$TMP/up.tmp" "$TMP/up.state"; [ "$s" = openconnect-client ] && rm -f "$TMP/oc-dns.ready" ;;
 esac
 exit 0
 EOF
@@ -83,6 +83,7 @@ export VLESS_AU_STEER=$TMP/hooks/steer.sh VLESS_AU_STABLE_SECS=0 VLESS_AU_NOLIST
 export VLESS_AU_DNSCHECK=$TMP/hooks/probe-ok.sh VLESS_AU_PROBE=$TMP/hooks/probe-ok.sh VLESS_HEALTH_CACHE=$TMP/health.cache
 export VLESS_XRAY_BIN=$TMP/bin/oc-ok VLESS_NAIVE_BIN=$TMP/bin/oc-ok VLESS_HYSTERIA_BIN=$TMP/bin/oc-ok
 export VLESS_WG_BIN=$TMP/bin/oc-ok VLESS_WG_SYSMOD=$TMP VLESS_OC_BIN=$TMP/bin/oc-ok VLESS_OC_WAIT=2
+export AURORA_OC_DNS_READY=$TMP/oc-dns.ready
 export VLESS_AU_EGRESS_CACHE=$TMP/egress.cache
 : > "$TMP/up.state"
 reset() { : > "$TMP/calls.log"; rm -f "$D/tproxy.disabled" "$TMP/health.cache"; }
@@ -374,12 +375,16 @@ elif ( cd "$ROOT" && tar --exclude=./.git -cf - . ) | ( cd "$B" && tar -xf - ) &
 	mkdir -p "$TMP/ipk" && ( cd "$TMP/ipk" && tar -xzf "$ipk" && tar -tzvf data.tar.gz > data.list && tar -xzf control.tar.gz ./control ./postinst )
 	if grep -qE '^-rwxr-xr-x .* \./etc/init\.d/openconnect-client$' "$TMP/ipk/data.list" \
 	   && grep -qE '^-rwxr-xr-x .* \./usr/libexec/vpn-panel/oc-run\.sh$' "$TMP/ipk/data.list" \
+	   && grep -qE '^-rwxr-xr-x .* \./usr/libexec/vpn-panel/oc-dns\.sh$' "$TMP/ipk/data.list" \
+	   && grep -qE '\./etc/vpnc/post-connect\.d/aurora-openconnect-dns$' "$TMP/ipk/data.list" \
+	   && grep -qE '\./etc/vpnc/reconnect\.d/aurora-openconnect-dns$' "$TMP/ipk/data.list" \
+	   && grep -qE '\./etc/vpnc/disconnect\.d/aurora-openconnect-dns$' "$TMP/ipk/data.list" \
 	   && grep -qE '^-rwxr-xr-x .* \./usr/libexec/vpn-panel/vpnc-script$' "$TMP/ipk/data.list" \
 	   && ! grep -q 'oc-script\.sh' "$TMP/ipk/data.list" \
 	   && grep -q '^Depends: .*openconnect' "$TMP/ipk/control" && grep -q '/etc/init.d/openconnect-client' "$TMP/ipk/postinst" \
 	   && ! grep -q 'etc/openconnect/config.json' "$TMP/ipk/data.list" \
 	   && tar -xOf "$TMP/ipk/data.tar.gz" ./usr/libexec/vpn-panel/vpnc-script | sha256sum | grep -q "^$want "; then
-		ok "ipk: ships openconnect-client, oc-run.sh, unmodified vpnc-script (755), depends on openconnect, no user state"
+		ok "ipk: ships openconnect-client, oc-run.sh, oc-dns.sh, vpnc DNS hooks, unmodified vpnc-script (755), depends on openconnect, no user state"
 	else
 		bad "ipk contents: $(grep -E 'openconnect|oc-' "$TMP/ipk/data.list" | tr '\n' ' ')"
 	fi
