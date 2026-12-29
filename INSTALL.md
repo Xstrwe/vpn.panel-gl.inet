@@ -14,7 +14,7 @@ The VPN clients are not inside the `.ipk`. After the panel is installed, the **I
 | Hysteria 2 | **Install Hysteria 2** | the official `hysteria` client at `/usr/bin/hysteria` |
 | Naive | **Install Naive** | the official `naive` client at `/usr/bin/naive` **and** `dnsproxy` from AdGuard, which Naive's service uses to send DNS through the tunnel. Both are installed by the one button (needs `xz`, which the button installs if it is missing) |
 | WireGuard | **Install WireGuard** | `kmod-wireguard`, `wireguard-tools` and `ip-full` from the firmware's package manager (opkg) |
-| OpenConnect | installed with the panel (package dependency); **Install OpenConnect** only repairs it | `openconnect` (with `vpnc-scripts`, `kmod-tun`) and `ip-full` from opkg |
+| OpenConnect | installed with the panel (package dependency); **Install OpenConnect** only repairs it | `openconnect` (with `kmod-tun`) and `ip-full` from opkg. The panel runs its own bundled `vpnc-script`. |
 
 The “everything except Russian sites” split also reads `/usr/share/xray/geoip.dat`. Without Xray and the geo files you can still open the page, but you cannot connect VLESS, SOCKS5 or HTTP, and country-based split will not work.
 

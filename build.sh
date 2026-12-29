@@ -44,7 +44,7 @@ chmod 755 "$DATA/www-vpn-panel/cgi-bin/vpn" \
           "$DATA/usr/libexec/vpn-panel/install-naive.sh" \
           "$DATA/usr/libexec/vpn-panel/install-client.sh" \
           "$DATA/usr/libexec/vpn-panel/oc-run.sh" \
-          "$DATA/usr/libexec/vpn-panel/oc-script.sh" \
+          "$DATA/usr/libexec/vpn-panel/vpnc-script" \
           "$DATA/usr/libexec/vpn-panel/autoupdate-run.sh" \
           "$DATA/usr/libexec/vpn-panel/vps-sync.sh" \
           "$DATA/usr/libexec/vpn-panel/xray-outbound-migrate.sh"
@@ -74,7 +74,7 @@ for s in \
   "$DATA/usr/libexec/vpn-panel/client-update.sh" \
   "$DATA/usr/libexec/vpn-panel/install-naive.sh" \
   "$DATA/usr/libexec/vpn-panel/oc-run.sh" \
-  "$DATA/usr/libexec/vpn-panel/oc-script.sh" \
+  "$DATA/usr/libexec/vpn-panel/vpnc-script" \
   "$DATA/usr/libexec/vpn-panel/autoupdate-run.sh" \
   "$DATA/usr/libexec/vpn-panel/autoupdate-lib.sh" \
   "$DATA/usr/libexec/vpn-panel/install-client.sh" \
@@ -182,6 +182,12 @@ test -x "$VERIFY/data/etc/init.d/aurora-steer"
 test -x "$VERIFY/data/etc/init.d/vpn-sync-client"
 test -x "$VERIFY/data/usr/libexec/vpn-panel/vps-sync.sh"
 test -x "$VERIFY/data/usr/libexec/vpn-panel/cardinal-sync"
+test -x "$VERIFY/data/usr/libexec/vpn-panel/vpnc-script"
+test -f "$VERIFY/data/usr/libexec/vpn-panel/vpnc-script.upstream"
+if [ -e "$VERIFY/data/usr/libexec/vpn-panel/oc-script.sh" ]; then
+  echo "ERROR: oc-script.sh must not be shipped; OpenConnect uses the bundled vpnc-script" >&2
+  exit 1
+fi
 test -x "$VERIFY/data/usr/libexec/vpn-panel/aurora-split.sh"
 test -x "$VERIFY/data/usr/libexec/vpn-panel/aurora-geoip.sh"
 test -x "$VERIFY/data/usr/libexec/vpn-panel/client-update.sh"

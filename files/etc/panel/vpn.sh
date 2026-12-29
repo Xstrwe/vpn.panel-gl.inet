@@ -288,28 +288,28 @@ nat_activate(){
   fi
   nat_start "$1" 1 || { NERR="$NNAME did not start: $(nat_reason "$1")"; return 1; }
   _removed=""
-  # WireGuard DNS is applied when the tunnel starts. The previous protocol's
-  # port-53 redirect would still capture that DNS, so drop the other steering
-  # before the connectivity probe. Other protocols keep the earlier order.
-  if [ "$1" = wg ]; then
+  # WireGuard and OpenConnect apply DNS when the tunnel starts. The previous
+  # protocol's port-53 redirect would still capture that DNS, so drop the other
+  # steering before the connectivity probe. Other protocols keep the earlier order.
+  if [ "$1" = wg ] || [ "$1" = oc ]; then
     nat_drop_other_steer "$1"
     nat_set "$1"
   fi
   if ! nat_probe "$1"; then
-    [ "$1" = wg ] && nat_restore_steer "$_removed"
+    { [ "$1" = wg ] || [ "$1" = oc ]; } && nat_restore_steer "$_removed"
     nat_set "$1"
     NERR="$NNAME started but has no connectivity: check the config and the server"
     return 1
   fi
   nat_listening "$1" || {
-    [ "$1" = wg ] && nat_restore_steer "$_removed"
+    { [ "$1" = wg ] || [ "$1" = oc ]; } && nat_restore_steer "$_removed"
     nat_set "$1"
     NERR="$NNAME is running without its transparent listener (old config?): save the link again"
     return 1
   }
   # The previous protocol's DNS redirect can sit ahead of the new one. Drop only
   # those other steering rules, and leave the other services running.
-  if [ "$1" != wg ]; then
+  if [ "$1" != wg ] && [ "$1" != oc ]; then
     nat_drop_other_steer "$1"
     nat_set "$1"
   fi
@@ -1122,8 +1122,8 @@ restart_wireguard(){
     fail_restart "$msg" "CHECK /ETC/XRAY/WG.JSON AND LOGREAD -E WIREGUARD, THEN RESTART AGAIN"
   fi
 }
-# Bring the native OpenConnect service up: openconnect logs in, then its vpnc-script
-# (oc-script.sh) gives oc-aurora its address. oc_restart returns 0/1 and leaves the reason
+# Bring the native OpenConnect service up: openconnect logs in, then the bundled
+# vpnc-script gives oc-aurora its address, routes and DNS. oc_restart returns 0/1 and leaves the reason
 # in the err file; restart_openconnect reports a failure as a banner.
 oc_errf=/tmp/aurora-restart-openconnect-client.err
 oc_reason(){ tr '\n' ' ' < "$oc_errf" 2>/dev/null | sed 's/  */ /g; s/ $//'; }

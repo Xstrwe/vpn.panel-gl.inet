@@ -1,0 +1,4 @@
+# Unmodified vpnc-script bundled with the panel. Do not edit the script.
+upstream=https://gitlab.com/openconnect/vpnc-scripts
+commit=ce9e961bd0f6b867e1c7c35f78f6fb973f6ff101
+sha256=f0c4d936a382f07711263242699b5e2d85d1ace37136bb78785d352997c17742

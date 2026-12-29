@@ -14,7 +14,7 @@
 #          Naive counts as installed only when both naive and dnsproxy are present.
 # Already installed binaries and opkg packages are skipped and never overwritten.
 #   wg     opkg: kmod-wireguard, wireguard-tools, ip-full
-#   oc     opkg: openconnect (with vpnc-scripts and kmod-tun), ip-full. The panel package already
+#   oc     opkg: openconnect (with kmod-tun), ip-full. The panel package already
 #          depends on openconnect, so this only repairs a router where it was removed.
 # Progress goes to /tmp/aurora-install-<proto>.json:
 #   {"state":"running|done|error","percent":0-100,"stage":"...","error":"...","version":"..."}

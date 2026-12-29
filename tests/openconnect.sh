@@ -1,14 +1,15 @@
 #!/bin/sh
-# OpenConnect (Cisco AnyConnect / ocserv): its own service (openconnect-client, tun oc-aurora,
-# table 881), its own steering (aurora-split.sh oc), the card and its fields, and the packaging
-# (the panel package depends on openconnect, so one package installs the client too).
+# OpenConnect (Cisco AnyConnect / ocserv): its own service (openconnect-client, tun oc-aurora),
+# the bundled unmodified vpnc-script, LAN forwarding and masquerade, the card and its fields,
+# and the packaging (the panel package depends on openconnect, so one package installs the client too).
 set -u
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 SH=$ROOT/files/etc/panel/vpn.sh
 CGI=$ROOT/files/www-vpn-panel/cgi-bin/vpn
 SPLIT=$ROOT/files/usr/libexec/vpn-panel/aurora-split.sh
 OCRUN=$ROOT/files/usr/libexec/vpn-panel/oc-run.sh
-OCSCRIPT=$ROOT/files/usr/libexec/vpn-panel/oc-script.sh
+VPNC=$ROOT/files/usr/libexec/vpn-panel/vpnc-script
+VPNC_UPSTREAM=$ROOT/files/usr/libexec/vpn-panel/vpnc-script.upstream
 IC=$ROOT/files/usr/libexec/vpn-panel/install-client.sh
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
@@ -206,16 +207,16 @@ else
 	bad "probe: $ip | $(calls)"
 fi
 
-# --- aurora-split.sh oc: own table, mark 0x5b000000 -> table 881; WireGuard unchanged ---
+# --- aurora-split.sh oc: LAN forward and masquerade only; WireGuard unchanged ---
 printf 'mode all\ndirect 203.0.113.0/24\n' > "$TMP/oc.split"; echo 192.0.2.60 > "$TMP/oc.sip"
 printf 'mode all\n' > "$TMP/wg.split"; echo 192.0.2.40 > "$TMP/wg.sip"
 r=$(AURORA_OC_SPLIT=$TMP/oc.split AURORA_OC_SERVER_IP=$TMP/oc.sip sh "$SPLIT" oc render)
 w=$(AURORA_WG_SPLIT=$TMP/wg.split AURORA_WG_SERVER_IP=$TMP/wg.sip sh "$SPLIT" wg render)
-if printf '%s' "$r" | grep -q 'table inet aurora_oc' && printf '%s' "$r" | grep -q '0x5b000000' && printf '%s' "$r" | grep -q 'oifname "oc-aurora" counter masquerade' \
-   && printf '%s' "$r" | grep -q '192.0.2.60' && printf '%s' "$r" | grep -q '203.0.113.0/24' && ! printf '%s' "$r" | grep -q 'wg-aurora\|0x5a000000' \
+if printf '%s' "$r" | grep -q 'table inet aurora_oc' && printf '%s' "$r" | grep -q 'oifname "oc-aurora" counter masquerade' \
+   && printf '%s' "$r" | grep -q 'oifname "oc-aurora" tcp flags syn' && ! printf '%s' "$r" | grep -q '0x5b000000\|mark_pre\|dns_out\|wg-aurora' \
    && printf '%s' "$w" | grep -q 'table inet aurora_wg' && printf '%s' "$w" | grep -q '0x5a000000' && printf '%s' "$w" | grep -q 'oifname "wg-aurora"' \
    && ! printf '%s' "$w" | grep -q 'oc-aurora\|0x5b000000'; then
-	ok "split oc: table aurora_oc marks LAN and router DNS with 0x5b000000, masquerades on oc-aurora, server bypassed; wg unchanged"
+	ok "split oc: masquerade and MSS on oc-aurora, no traffic or DNS mark; wg unchanged"
 else
 	bad "split render: $r"
 fi
@@ -227,29 +228,26 @@ AURORA_NFT=$TMP/hooks/nft AURORA_IP=$TMP/hooks/ip AURORA_OC_SPLIT=$TMP/oc.split 
 u=$(cat "$TMP/split.log"); : > "$TMP/split.log"
 AURORA_NFT=$TMP/hooks/nft AURORA_IP=$TMP/hooks/ip AURORA_OC_SPLIT=$TMP/oc.split AURORA_OC_SERVER_IP=$TMP/oc.sip sh "$SPLIT" oc down
 dn=$(cat "$TMP/split.log")
-if printf '%s\n' "$u" | grep -qx 'ip rule add fwmark 0x5b000000/0xff000000 lookup 881 pref 882' \
-   && printf '%s\n' "$u" | grep -q 'nft insert rule inet fw4 forward iifname br-lan oifname oc-aurora accept comment aurora-oc' \
+if printf '%s\n' "$u" | grep -q 'nft insert rule inet fw4 forward iifname br-lan oifname oc-aurora accept comment aurora-oc' \
+   && ! printf '%s\n' "$u" | grep -q 'rule add fwmark 0x5b000000' \
+   && printf '%s\n' "$u" | grep -qx 'ip rule del fwmark 0x5b000000/0xff000000 lookup 881' \
    && printf '%s\n' "$dn" | grep -qx 'nft delete table inet aurora_oc' && printf '%s\n' "$dn" | grep -qx 'ip rule del fwmark 0x5b000000/0xff000000 lookup 881' \
    && ! printf '%s\n%s\n' "$u" "$dn" | grep -q 'route .*default\|871'; then
-	ok "split oc up/down: fwmark rule to table 881, fw4 forward accept for oc-aurora; no default route, WireGuard rules untouched"
+	ok "split oc up/down: fw4 forward accept and masquerade for oc-aurora; leftover table 881 rules removed; WireGuard rules untouched"
 else
 	bad "split up/down: $u // $dn"
 fi
 
-# --- oc-script.sh: tun address and table 881 only; never the main route or resolv.conf ---
-: > "$TMP/split.log"
-env reason=connect TUNDEV=oc-aurora INTERNAL_IP4_ADDRESS=10.10.20.7 INTERNAL_IP4_MTU=1400 INTERNAL_IP4_DNS=1.1.1.1 VPNGATEWAY=192.0.2.60 \
-	AURORA_IP=$TMP/hooks/ip AURORA_OC_STATE=$TMP/oc.env sh "$OCSCRIPT"; rc=$?
-c=$(cat "$TMP/split.log"); : > "$TMP/split.log"
-env reason=disconnect TUNDEV=oc-aurora AURORA_IP=$TMP/hooks/ip AURORA_OC_STATE=$TMP/oc.env sh "$OCSCRIPT"
-dc=$(cat "$TMP/split.log")
-if [ $rc = 0 ] && printf '%s\n' "$c" | grep -qx 'ip link set dev oc-aurora up mtu 1400' && printf '%s\n' "$c" | grep -qx 'ip -4 addr add 10.10.20.7/32 dev oc-aurora' \
-   && printf '%s\n' "$c" | grep -qx 'ip route replace default dev oc-aurora table 881' && printf '%s\n' "$c" | grep -qx 'ip rule add oif oc-aurora lookup 881 pref 881' \
-   && [ "$(printf '%s\n' "$c" | grep -c 'route')" = 1 ] && ! grep -v '^#' "$OCSCRIPT" | grep -q resolv \
-   && printf '%s\n' "$dc" | grep -qx 'ip rule del oif oc-aurora lookup 881' && printf '%s\n' "$dc" | grep -qx 'ip route flush table 881' && [ ! -e "$TMP/oc.env" ]; then
-	ok "oc-script.sh: connect sets the tun address and table 881 only; disconnect removes them; main table and DNS untouched"
+# --- bundled vpnc-script is the pinned upstream file, unmodified and executable ---
+sum=$(sha256sum "$VPNC" | awk '{print $1}')
+want=$(sed -n 's/^sha256=//p' "$VPNC_UPSTREAM")
+commit=$(sed -n 's/^commit=//p' "$VPNC_UPSTREAM")
+if [ -x "$VPNC" ] && [ "$sum" = "$want" ] && [ "$commit" = ce9e961bd0f6b867e1c7c35f78f6fb973f6ff101 ] \
+   && [ "$(sed -n '1p' "$VPNC")" = '#!/bin/sh' ] && grep -q 'GNU General Public License' "$VPNC" \
+   && sh -n "$VPNC" && { ! command -v busybox >/dev/null || busybox ash -n "$VPNC"; }; then
+	ok "bundled vpnc-script matches upstream commit $commit, keeps its license header, and parses under ash"
 else
-	bad "oc-script: rc=$rc $c // $dc"
+	bad "vpnc-script pin: sum=$sum want=$want commit=$commit"
 fi
 
 # --- oc-run.sh: password on stdin only; --resolve keeps reconnects off DNS ---
@@ -259,13 +257,13 @@ printf '%s\n' "\$@" > "$TMP/oc.args"
 cat > "$TMP/oc.stdin"
 EOF
 chmod 755 "$TMP/hooks/openconnect"
-AURORA_OC_DIR=$OCD AURORA_OC_BIN=$TMP/hooks/openconnect AURORA_OC_SCRIPT=/usr/libexec/vpn-panel/oc-script.sh sh "$OCRUN"
-if grep -qx -- '--interface=oc-aurora' "$TMP/oc.args" && grep -qx -- '--script=/usr/libexec/vpn-panel/oc-script.sh' "$TMP/oc.args" \
+AURORA_OC_DIR=$OCD AURORA_OC_BIN=$TMP/hooks/openconnect sh "$OCRUN"
+if grep -qx -- '--interface=oc-aurora' "$TMP/oc.args" && grep -qx -- '--script=/usr/libexec/vpn-panel/vpnc-script' "$TMP/oc.args" \
    && grep -qx -- '--passwd-on-stdin' "$TMP/oc.args" && grep -qx -- '--user=aletta' "$TMP/oc.args" && grep -qx -- '--protocol=anyconnect' "$TMP/oc.args" \
    && grep -qx -- '--resolve=vpn.example.com:192.0.2.60' "$TMP/oc.args" && grep -qx -- '--authgroup=staff' "$TMP/oc.args" \
    && grep -qx -- '--servercert=pin-sha256:AbCdEf0123456789+/=' "$TMP/oc.args" && grep -qx 'https://vpn.example.com:4443' "$TMP/oc.args" \
    && ! grep -q 's3cr3t' "$TMP/oc.args" && [ "$(cat "$TMP/oc.stdin")" = s3cr3t-Pw ] && ! ls /tmp/aurora-oc.* >/dev/null 2>&1; then
-	ok "oc-run.sh: oc-aurora + own vpnc-script, password only on stdin (temp file removed), server pinned with --resolve"
+	ok "oc-run.sh: oc-aurora + bundled vpnc-script, password only on stdin (temp file removed), server pinned with --resolve"
 else
 	bad "oc-run: $(tr '\n' ' ' < "$TMP/oc.args")"
 fi
@@ -316,6 +314,47 @@ else
 	bad "refused save"
 fi
 
+# --- activation drops leftover steering before the probe, and puts it back if the probe fails ---
+echo vless > "$D/proto"
+printf 'vless\n' > "$TMP/up.state"
+: > "$TMP/order.log"
+cat > "$TMP/bin/nft" <<'EOF'
+#!/bin/sh
+[ "$1" = list ] && [ "$2" = table ] && [ "$3" = inet ] && [ "$4" = xray ] && exit 0
+exit 1
+EOF
+cat > "$D/tproxy.sh" <<EOF
+#!/bin/sh
+echo "tproxy \$1" >> "$TMP/order.log"
+EOF
+cat > "$TMP/hooks/probe-order.sh" <<EOF
+#!/bin/sh
+echo probe >> "$TMP/order.log"
+grep -qx 'tproxy down' "$TMP/order.log"
+EOF
+cat > "$TMP/hooks/probe-fail.sh" <<EOF
+#!/bin/sh
+echo probe >> "$TMP/order.log"
+exit 1
+EOF
+chmod 755 "$TMP/bin/nft" "$D/tproxy.sh" "$TMP/hooks/probe-order.sh" "$TMP/hooks/probe-fail.sh"
+printf 'openconnect-client\n' > "$TMP/up.state"
+o=$(VLESS_AU_PROBE="$TMP/hooks/probe-order.sh" "$SH" proto oc 2>&1)
+if [ "$o" = OK ] && [ "$(sed -n '1,2p' "$TMP/order.log" | tr '\n' ' ')" = "tproxy down probe " ]; then
+	ok "OpenConnect activation drops the old port-53 steering before the connectivity probe"
+else
+	bad "activation order ($o | $(tr '\n' ';' < "$TMP/order.log"))"
+fi
+echo vless > "$D/proto"
+: > "$TMP/order.log"
+rm -f "$D/tproxy.disabled"
+o=$(VLESS_AU_PROBE="$TMP/hooks/probe-fail.sh" "$SH" proto oc 2>&1 || true)
+if [ "$(cat "$D/proto")" = vless ] && grep -qx 'tproxy down' "$TMP/order.log" && grep -qx 'tproxy up' "$TMP/order.log"; then
+	ok "a failed OpenConnect probe restores the previous steering and leaves the previous protocol selected"
+else
+	bad "probe restore ($o | proto=$(cat "$D/proto") | $(tr '\n' ';' < "$TMP/order.log"))"
+fi
+
 # --- packaging: the panel package installs and wires the OpenConnect client ---
 CTL=$ROOT/control/control
 dep=$(sed -n 's/^Depends: //p' "$CTL")
@@ -329,15 +368,17 @@ fi
 B=$TMP/build; mkdir -p "$B"
 if [ -n "${VPN_PANEL_IN_BUILD:-}" ]; then
 	echo "SKIP: ipk contents (already inside build.sh)"
-elif ( cd "$ROOT" && tar --exclude=./.git -cf - . ) | ( cd "$B" && tar -xf - ) && ( cd "$B" && env -i PATH="$REAL_PATH" HOME="$HOME" sh ./build.sh >"$TMP/build.log" 2>&1 ); then
+elif ( cd "$ROOT" && tar --exclude=./.git -cf - . ) | ( cd "$B" && tar -xf - ) && ( cd "$B" && env -i PATH="$REAL_PATH" HOME="$HOME" RUSTUP_HOME="${RUSTUP_HOME:-}" CARGO_HOME="${CARGO_HOME:-}" sh ./build.sh >"$TMP/build.log" 2>&1 ); then
 	ipk=$(ls "$B"/feed/all/*.ipk | head -1)
 	mkdir -p "$TMP/ipk" && ( cd "$TMP/ipk" && tar -xzf "$ipk" && tar -tzvf data.tar.gz > data.list && tar -xzf control.tar.gz ./control ./postinst )
 	if grep -qE '^-rwxr-xr-x .* \./etc/init\.d/openconnect-client$' "$TMP/ipk/data.list" \
 	   && grep -qE '^-rwxr-xr-x .* \./usr/libexec/vpn-panel/oc-run\.sh$' "$TMP/ipk/data.list" \
-	   && grep -qE '^-rwxr-xr-x .* \./usr/libexec/vpn-panel/oc-script\.sh$' "$TMP/ipk/data.list" \
+	   && grep -qE '^-rwxr-xr-x .* \./usr/libexec/vpn-panel/vpnc-script$' "$TMP/ipk/data.list" \
+	   && ! grep -q 'oc-script\.sh' "$TMP/ipk/data.list" \
 	   && grep -q '^Depends: .*openconnect' "$TMP/ipk/control" && grep -q '/etc/init.d/openconnect-client' "$TMP/ipk/postinst" \
-	   && ! grep -q 'etc/openconnect/config.json' "$TMP/ipk/data.list"; then
-		ok "ipk: ships openconnect-client, oc-run.sh, oc-script.sh (755), depends on openconnect, no user state"
+	   && ! grep -q 'etc/openconnect/config.json' "$TMP/ipk/data.list" \
+	   && tar -xOf "$TMP/ipk/data.tar.gz" ./usr/libexec/vpn-panel/vpnc-script | sha256sum | grep -q "^$want "; then
+		ok "ipk: ships openconnect-client, oc-run.sh, unmodified vpnc-script (755), depends on openconnect, no user state"
 	else
 		bad "ipk contents: $(grep -E 'openconnect|oc-' "$TMP/ipk/data.list" | tr '\n' ' ')"
 	fi

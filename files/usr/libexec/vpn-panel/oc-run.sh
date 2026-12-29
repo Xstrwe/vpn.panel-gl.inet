@@ -6,7 +6,7 @@
 OCD=${AURORA_OC_DIR:-/etc/openconnect}
 CFG=$OCD/config.json
 OC_BIN=${AURORA_OC_BIN:-/usr/sbin/openconnect}
-OCSCRIPT=${AURORA_OC_SCRIPT:-/usr/libexec/vpn-panel/oc-script.sh}
+OCSCRIPT=${AURORA_OC_SCRIPT:-/usr/libexec/vpn-panel/vpnc-script}
 OCIF=oc-aurora
 [ -s "$CFG" ] || { echo "OpenConnect settings are not saved ($CFG)" >&2; exit 1; }
 j(){ jq -r ".$1 // empty | tostring" "$CFG" 2>/dev/null; }

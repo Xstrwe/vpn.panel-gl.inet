@@ -29,16 +29,17 @@ Install the VPN clients from the panel. Pre-release.
   automatically as soon as any protocol passes the health check.
 
 - New **OpenConnect** protocol (Cisco AnyConnect / ocserv) as its own service:
-  `openconnect-client` runs `openconnect` on the tun interface `oc-aurora` with the panel's
-  own vpnc-script (`oc-script.sh`), which only sets the interface address and routing table
-  881 and never touches the default route or DNS. LAN traffic is steered into it by
-  `aurora-split.sh oc` (table `inet aurora_oc`, mark `0x5b000000`), like WireGuard, with the
-  same "everything except Russian sites" / "everything" modes. The password goes to
-  `openconnect` on stdin only and is never written into the page. The OpenConnect card has
-  Server and Port, and under **Advanced** Login, Password (hidden, «показать»), Protocol,
-  Group and a server certificate pin. It follows the same Connect rules as the other cards
-  ("Сначала запустите службу" while the VPN is off, "Подключено" only after traffic passes).
-  The service row and its restart buttons include OpenConnect.
+  `openconnect-client` runs `openconnect` on the tun interface `oc-aurora` with the
+  unmodified upstream `vpnc-script` bundled in the package
+  (`/usr/libexec/vpn-panel/vpnc-script`, openconnect/vpnc-scripts commit
+  `ce9e961bd0f6b867e1c7c35f78f6fb973f6ff101`). That script sets the interface, routes
+  and DNS. LAN forwarding and masquerade on `oc-aurora` stay in `aurora-split.sh oc`.
+  The password goes to `openconnect` on stdin only and is never written into the page.
+  The OpenConnect card has Server and Port, and under **Advanced** Login, Password
+  (hidden, «показать»), Protocol, Group and a server certificate pin. It follows the
+  same Connect rules as the other cards ("Сначала запустите службу" while the VPN is
+  off, "Подключено" only after traffic passes). The service row and its restart
+  buttons include OpenConnect.
 - The package now depends on `openconnect` and `ip-full`, so installing the panel installs
   the OpenConnect client too; **Install OpenConnect** only repairs a router where it was
   removed.

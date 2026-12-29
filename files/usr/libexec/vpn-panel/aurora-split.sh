@@ -6,7 +6,8 @@
 #   hy  Hysteria  table inet aurora_hy  /etc/hysteria/split.conf  tcpRedirect :12356, udpTProxy :12355, DNS forwarder :536454
 #   nv  Naive     table inet aurora_nv  /etc/naive/split.conf     redir :12366, DNS (dnsproxy over TCP) :5374
 #   wg  WireGuard table inet aurora_wg  /etc/xray/wg.split.conf   fwmark -> table 871 -> wg-aurora, masquerade
-#   oc  OpenConnect table inet aurora_oc /etc/openconnect/split.conf fwmark -> table 881 -> oc-aurora, masquerade
+#   oc  OpenConnect table inet aurora_oc: LAN forward and masquerade on oc-aurora.
+#       Routes and DNS belong to the bundled vpnc-script, so this table does not mark traffic.
 # (VLESS keeps its own tproxy table and Xray routing rules.)
 #
 # split.conf lines (anything after # is a comment):
@@ -145,7 +146,7 @@ NFT
 }
 NFT
 	;;
-	wg|oc) cat <<NFT
+	wg) cat <<NFT
   chain mark_pre {
     type filter hook prerouting priority mangle; policy accept;
     iifname != "$LAN" return
@@ -159,6 +160,18 @@ NFT
     ip daddr @direct4 return
     meta l4proto { tcp, udp } th dport 53 counter meta mark set meta mark & 0x00ffffff | $MARK
   }
+  chain mss {
+    type filter hook forward priority mangle; policy accept;
+    oifname "$TIF" tcp flags syn tcp option maxseg size set rt mtu
+  }
+  chain masq {
+    type nat hook postrouting priority srcnat; policy accept;
+    oifname "$TIF" counter masquerade
+  }
+}
+NFT
+	;;
+	oc) cat <<NFT
   chain mss {
     type filter hook forward priority mangle; policy accept;
     oifname "$TIF" tcp flags syn tcp option maxseg size set rt mtu
@@ -201,8 +214,10 @@ up() {
 			$IPC rule add fwmark 0x5a000000/0xff000000 lookup 871 pref 872
 			fw4_forward add;;
 		oc)
+			# Older panel versions sent marked traffic to table 881. Remove that
+			# rule so it cannot divert packets away from the vpnc-script routes.
 			$IPC rule del fwmark 0x5b000000/0xff000000 lookup 881 2>/dev/null
-			$IPC rule add fwmark 0x5b000000/0xff000000 lookup 881 pref 882
+			$IPC rule del oif "$OCIF" lookup 881 2>/dev/null
 			fw4_forward add;;
 	esac
 	return 0
