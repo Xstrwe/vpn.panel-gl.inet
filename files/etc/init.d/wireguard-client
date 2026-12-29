@@ -12,6 +12,11 @@ WGTABLE=871
 WGJ=${AURORA_WG_JSON:-/etc/xray/wg.json}
 WGCACHE=${AURORA_WG_CACHE:-/etc/xray/wg.resolved}
 WGSIP=${AURORA_WG_SERVER_IP:-/etc/xray/wg.server_ip}
+# wg-quick applies DNS with resolvconf. OpenWrt uses dnsmasq, so the same
+# effect is done here on start and undone on stop. UCI is not changed.
+WGDNSDIR=${AURORA_WG_DNS_DIR:-/tmp/dnsmasq.d}
+WGDNSSTATE=${AURORA_WG_DNS_STATE:-/tmp/aurora-wg-dns.rules}
+DNSMASQ_INIT=${AURORA_DNSMASQ_INIT:-/etc/init.d/dnsmasq}
 
 wg_fail() { echo "$*" >&2; return 1; }
 
@@ -40,7 +45,64 @@ wg_resolve() {
 	return 1
 }
 
+wg_dns_down() {
+	_changed=0
+	for _dir in "$WGDNSDIR" /tmp/dnsmasq.cfg*.d; do
+		[ -d "$_dir" ] || continue
+		if [ -f "$_dir/aurora-wireguard-dns.conf" ]; then
+			rm -f "$_dir/aurora-wireguard-dns.conf"
+			_changed=1
+		fi
+	done
+	if [ -f "$WGDNSSTATE" ]; then
+		while IFS= read -r _dns; do
+			[ -n "$_dns" ] || continue
+			case "$_dns" in
+				*:*) ip -6 rule del to "$_dns" lookup "$WGTABLE" 2>/dev/null ;;
+				*) ip rule del to "$_dns" lookup "$WGTABLE" 2>/dev/null ;;
+			esac
+		done < "$WGDNSSTATE"
+		rm -f "$WGDNSSTATE"
+		_changed=1
+	fi
+	[ "$_changed" = 1 ] && [ -x "$DNSMASQ_INIT" ] && "$DNSMASQ_INIT" restart >/dev/null 2>&1
+	return 0
+}
+
+wg_dns_up() {
+	wg_dns_down
+	_list=$(jq -r '.settings.dns[]? // empty' "$WGJ" 2>/dev/null)
+	[ -n "$_list" ] || return 0
+	mkdir -p "$WGDNSDIR" || return 1
+	{
+		echo "# WireGuard DNS from the saved client config. Removed when the tunnel stops."
+		echo "no-resolv"
+		for _dns in $_list; do
+			echo "server=$_dns"
+		done
+	} > "$WGDNSDIR/aurora-wireguard-dns.conf" || return 1
+	: > "$WGDNSSTATE"
+	for _dns in $_list; do
+		echo "$_dns" >> "$WGDNSSTATE"
+		case "$_dns" in
+			*:*)
+				ip -6 route replace "$_dns" dev "$WGIF" table "$WGTABLE" 2>/dev/null || return 1
+				ip -6 rule add to "$_dns" lookup "$WGTABLE" pref 870 2>/dev/null || return 1
+				;;
+			*)
+				ip route replace "$_dns" dev "$WGIF" table "$WGTABLE" 2>/dev/null || return 1
+				ip rule add to "$_dns" lookup "$WGTABLE" pref 870 2>/dev/null || return 1
+				;;
+		esac
+	done
+	if [ -x "$DNSMASQ_INIT" ]; then
+		"$DNSMASQ_INIT" restart >/dev/null 2>&1 || return 1
+	fi
+	return 0
+}
+
 wg_down() {
+	wg_dns_down
 	ip rule del oif "$WGIF" lookup "$WGTABLE" 2>/dev/null
 	ip route flush table "$WGTABLE" 2>/dev/null
 	ip link del "$WGIF" 2>/dev/null
@@ -75,6 +137,7 @@ start() {
 	ip link set dev "$WGIF" mtu "$_mtu" up 2>/dev/null || { wg_down; wg_fail "cannot bring $WGIF up"; return 1; }
 	ip route replace default dev "$WGIF" table "$WGTABLE" 2>/dev/null || { wg_down; wg_fail "cannot add the route (table $WGTABLE)"; return 1; }
 	ip rule add oif "$WGIF" lookup "$WGTABLE" pref "$WGTABLE" 2>/dev/null || { wg_down; wg_fail "cannot add the policy rule: ip-full is required"; return 1; }
+	wg_dns_up || { wg_down; wg_fail "cannot apply the WireGuard DNS servers"; return 1; }
 	return 0
 }
 

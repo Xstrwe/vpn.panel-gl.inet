@@ -194,6 +194,25 @@ nat_start(){
     oc) OCEN=$2; oc_restart;;
   esac
 }
+nat_drop_other_steer(){ # $1 protocol that is becoming active; sets _removed
+  _removed=""
+  if nft list table inet xray >/dev/null 2>&1; then
+    $D/tproxy.sh down >/dev/null 2>&1 || true
+    _removed="$_removed xray"
+  fi
+  for _q in hy2 naive wg oc; do
+    [ "$_q" = "$1" ] && continue
+    nat_set "$_q"
+    case "$_q" in
+      hy2) nft list table inet aurora_hy >/dev/null 2>&1 || continue;;
+      naive) nft list table inet aurora_nv >/dev/null 2>&1 || continue;;
+      wg) nft list table inet aurora_wg >/dev/null 2>&1 || continue;;
+      oc) nft list table inet aurora_oc >/dev/null 2>&1 || continue;;
+    esac
+    nat_steer "$_q" down || true
+    _removed="$_removed $_q"
+  done
+}
 nat_restore_steer(){ # $1 space-separated protocols whose steering was removed
   for _r in $1; do
     case "$_r" in
@@ -268,31 +287,32 @@ nat_activate(){
     return 0
   fi
   nat_start "$1" 1 || { NERR="$NNAME did not start: $(nat_reason "$1")"; return 1; }
+  _removed=""
+  # WireGuard DNS is applied when the tunnel starts. The previous protocol's
+  # port-53 redirect would still capture that DNS, so drop the other steering
+  # before the connectivity probe. Other protocols keep the earlier order.
+  if [ "$1" = wg ]; then
+    nat_drop_other_steer "$1"
+    nat_set "$1"
+  fi
   if ! nat_probe "$1"; then
+    [ "$1" = wg ] && nat_restore_steer "$_removed"
+    nat_set "$1"
     NERR="$NNAME started but has no connectivity: check the config and the server"
     return 1
   fi
-  nat_listening "$1" || { NERR="$NNAME is running without its transparent listener (old config?): save the link again"; return 1; }
+  nat_listening "$1" || {
+    [ "$1" = wg ] && nat_restore_steer "$_removed"
+    nat_set "$1"
+    NERR="$NNAME is running without its transparent listener (old config?): save the link again"
+    return 1
+  }
   # The previous protocol's DNS redirect can sit ahead of the new one. Drop only
   # those other steering rules, and leave the other services running.
-  _removed=""
-  if nft list table inet xray >/dev/null 2>&1; then
-    $D/tproxy.sh down >/dev/null 2>&1 || true
-    _removed="$_removed xray"
+  if [ "$1" != wg ]; then
+    nat_drop_other_steer "$1"
+    nat_set "$1"
   fi
-  for _q in hy2 naive wg oc; do
-    [ "$_q" = "$1" ] && continue
-    nat_set "$_q"
-    case "$_q" in
-      hy2) nft list table inet aurora_hy >/dev/null 2>&1 || continue;;
-      naive) nft list table inet aurora_nv >/dev/null 2>&1 || continue;;
-      wg) nft list table inet aurora_wg >/dev/null 2>&1 || continue;;
-      oc) nft list table inet aurora_oc >/dev/null 2>&1 || continue;;
-    esac
-    nat_steer "$_q" down || true
-    _removed="$_removed $_q"
-  done
-  nat_set "$1"
   if ! nat_steer "$1" up; then
     nat_restore_steer "$_removed"
     nat_set "$1"
