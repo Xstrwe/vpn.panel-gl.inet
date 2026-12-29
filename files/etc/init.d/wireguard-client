@@ -203,28 +203,37 @@ wg_json_escape() {
 }
 
 wg_quic_pids() {
-	for _pd in /proc/[0-9]*; do
-		[ -r "$_pd/cmdline" ] || continue
-		_cmd=$(tr '\0' ' ' < "$_pd/cmdline" 2>/dev/null) || continue
-		case "$_cmd" in
-			*"$QUIC_BIN"*"$QUIC_SETTINGS"*) echo "${_pd##*/}" ;;
-		esac
-	done
+	pidof quic-udp 2>/dev/null
+}
+
+wg_quic_running() {
+	[ -n "$(wg_quic_pids)" ]
 }
 
 wg_quic_port_busy() {
 	_hex=$(printf '%04X' "$QUIC_LOCAL_PORT")
-	grep -qi ":$_hex " /proc/net/udp /proc/net/udp6 2>/dev/null
+	awk -v port="$_hex" '
+		FNR > 1 {
+			n = split($2, a, ":")
+			if (toupper(a[n]) == port) found = 1
+		}
+		END { exit found ? 0 : 1 }
+	' /proc/net/udp /proc/net/udp6 2>/dev/null
 }
 
 wg_quic_stop() {
+	# Plain WireGuard has neither the settings file nor a quic-udp process.
+	if [ ! -e "$QUIC_SETTINGS" ] && ! wg_quic_running; then
+		rm -f "$QUIC_READY"
+		return 0
+	fi
 	if [ -x "$QUIC_INIT" ]; then
 		AURORA_QUIC_UDP="$QUIC_BIN" AURORA_QUIC_SETTINGS="$QUIC_SETTINGS" \
 			"$QUIC_INIT" stop >/dev/null 2>&1 || true
 	fi
 	_n=0
 	while [ "$_n" -lt "$QUIC_STOP_WAIT" ]; do
-		[ -z "$(wg_quic_pids)" ] && ! wg_quic_port_busy && break
+		! wg_quic_running && ! wg_quic_port_busy && break
 		sleep 1
 		_n=$((_n + 1))
 	done
@@ -233,7 +242,7 @@ wg_quic_stop() {
 	done
 	_n=0
 	while [ "$_n" -lt 3 ]; do
-		[ -z "$(wg_quic_pids)" ] && ! wg_quic_port_busy && break
+		! wg_quic_running && ! wg_quic_port_busy && break
 		sleep 1
 		_n=$((_n + 1))
 	done
@@ -260,11 +269,13 @@ wg_quic_start() {
 	wg_quic_stop
 	(
 		umask 077
-		printf '{"server":"%s:%s","sni":"%s","wireguard_port":%s,"local_port":%s,"secret":"' \
-			"$_ip" "$_qp" "$_qs" "$_wgport" "$QUIC_LOCAL_PORT"
-		wg_json_escape "$_qk"
-		printf '"}\n'
-	) > "$QUIC_SETTINGS" || { wg_fail "cannot write the QUIC settings"; return 1; }
+		{
+			printf '{"server":"%s:%s","sni":"%s","wireguard_port":%s,"local_port":%s,"secret":"' \
+				"$_ip" "$_qp" "$_qs" "$_wgport" "$QUIC_LOCAL_PORT"
+			wg_json_escape "$_qk"
+			printf '"}\n'
+		} > "$QUIC_SETTINGS"
+	) || { wg_fail "cannot write the QUIC settings"; return 1; }
 	chmod 600 "$QUIC_SETTINGS" || return 1
 	rm -f "$QUIC_READY"
 	AURORA_QUIC_UDP="$QUIC_BIN" AURORA_QUIC_SETTINGS="$QUIC_SETTINGS" \

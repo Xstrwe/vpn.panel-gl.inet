@@ -26,37 +26,67 @@ cat > "$TMP/bin/nslookup" <<'EOF'
 #!/bin/sh
 printf 'Server: 127.0.0.1\nAddress: 127.0.0.1#53\n\nName: %s\nAddress: 203.0.113.77\n' "$1"
 EOF
-cat > "$TMP/bin/quic-udp" <<EOF
-#!/usr/bin/env python3
-import os, signal, socket, sys, time
-path = sys.argv[1]
-with open("$TMP/quic.log", "a") as log:
-    log.write("quic-udp %s\n" % path)
-secret_ok = False
-try:
-    secret_ok = '"secret":"quic-secret"' in open(path).read()
-except OSError:
-    sys.exit(3)
-if not secret_ok:
-    sys.exit(3)
-sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-sock.bind(("127.0.0.1", 39281))
-if os.environ.get("FAKE_QUIC_READY", "1") == "1":
-    open(path + ".ready", "w").write("ready\n")
-stopping = {"v": False}
-def _term(*_args):
-    stopping["v"] = True
-signal.signal(signal.SIGTERM, _term)
-while os.path.exists(path) and not stopping["v"]:
-    time.sleep(0.1)
-time.sleep(2)
-try:
-    os.remove(path + ".ready")
-except OSError:
-    pass
-sock.close()
-sys.exit(1)
+cat > "$TMP/quic-udp.c" <<EOF
+#include <arpa/inet.h>
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <unistd.h>
+
+static volatile sig_atomic_t stopping;
+
+static void on_term(int sig) {
+	(void)sig;
+	stopping = 1;
+}
+
+int main(int argc, char **argv) {
+	FILE *log, *in, *ready;
+	char buf[4096], ready_path[512];
+	struct sockaddr_in addr;
+	int fd;
+	const char *flag;
+
+	if (argc != 2) return 2;
+	log = fopen("$TMP/quic.log", "a");
+	if (log) {
+		fprintf(log, "quic-udp %s\n", argv[1]);
+		fclose(log);
+	}
+	in = fopen(argv[1], "r");
+	if (!in) return 3;
+	if (!fgets(buf, sizeof buf, in) || !strstr(buf, "\"secret\":\"quic-secret\"")) {
+		fclose(in);
+		return 3;
+	}
+	fclose(in);
+	fd = socket(AF_INET, SOCK_DGRAM, 0);
+	if (fd < 0) return 4;
+	memset(&addr, 0, sizeof addr);
+	addr.sin_family = AF_INET;
+	addr.sin_port = htons(39281);
+	addr.sin_addr.s_addr = htonl(0x7f000001);
+	if (bind(fd, (struct sockaddr *)&addr, sizeof addr) != 0) return 4;
+	snprintf(ready_path, sizeof ready_path, "%s.ready", argv[1]);
+	flag = getenv("FAKE_QUIC_READY");
+	if (!flag || strcmp(flag, "1") == 0) {
+		ready = fopen(ready_path, "w");
+		if (ready) {
+			fputs("ready\n", ready);
+			fclose(ready);
+		}
+	}
+	signal(SIGTERM, on_term);
+	while (!stopping && access(argv[1], F_OK) == 0) usleep(100000);
+	sleep(2);
+	unlink(ready_path);
+	close(fd);
+	return 1;
+}
 EOF
+gcc -o "$TMP/bin/quic-udp" "$TMP/quic-udp.c" || exit 1
 # Host stand-in for procd: start quic-udp and respawn it after the session drops.
 cat > "$TMP/bin/wg-quic" <<EOF
 #!/bin/sh
@@ -83,7 +113,7 @@ case "\$1" in
 esac
 exit 0
 EOF
-chmod 755 "$TMP/bin/"* "$QUIC_INIT"
+chmod 755 "$TMP/bin/ip" "$TMP/bin/wg" "$TMP/bin/nslookup" "$TMP/bin/wg-quic" "$TMP/bin/quic-udp" "$QUIC_INIT"
 
 cat > "$TMP/wg.json" <<'EOF'
 {"protocol":"wireguard","settings":{"secretKey":"SECRETKEY","address":["10.0.0.2/32"],"mtu":1380,"peers":[{"publicKey":"PUBKEY","endpoint":"vpn.example:51820","allowedIPs":["0.0.0.0/0"]}]}}
@@ -105,7 +135,8 @@ run_wg() {
 }
 
 port_busy() {
-	grep -qi ':9971 ' /proc/net/udp /proc/net/udp6 2>/dev/null
+	awk 'FNR > 1 { n = split($2, a, ":"); if (toupper(a[n]) == "9971") found = 1 } END { exit found ? 0 : 1 }' \
+		/proc/net/udp /proc/net/udp6 2>/dev/null
 }
 
 # The packaged procd script respawns forever, logs stderr, and is not a boot service.
