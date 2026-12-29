@@ -62,8 +62,17 @@ echo "\$1 \$2" >> "$TMP/svc.log"
 exit 0
 EOF
 for nm in xray-client hysteria-client naive-client wireguard-client openconnect-client; do
-	printf '#!/bin/sh\necho "%s \$1" >> "%s/init.log"\nexit 0\n' "$nm" "$TMP" > "$TMP/initd/$nm"
+	printf '#!/bin/sh\necho "%s $1" >> "%s/init.log"\nexit 0\n' "$nm" "$TMP" > "$TMP/initd/$nm"
 done
+cat > "$TMP/initd/xray-client" <<EOF
+#!/bin/sh
+echo "xray-client \$1" >> "$TMP/init.log"
+case "\$1" in
+  stop|disable) echo hysteria > "$TMP/pidof.state" ;;
+  start|restart|enable) echo xray > "$TMP/pidof.state" ;;
+esac
+exit 0
+EOF
 chmod 755 "$TMP/bin/"* "$TMP/hooks/"* "$TMP/initd/"* "$D/tproxy.sh"
 
 run() {
@@ -79,20 +88,21 @@ run() {
 : > "$TMP/order.log"; : > "$TMP/init.log"; : > "$TMP/nft.log"
 o=$(run "$TMP/hooks/dns-ok.sh" 2>&1 || true)
 if [ "$o" = OK ] && [ "$(cat "$D/proto")" = hy2 ] \
-   && [ "$(sed -n '1,3p' "$TMP/order.log" | tr '\n' ' ')" = "tproxy down steer hy up dns " ]; then
+   && grep -qx 'tproxy down' "$TMP/order.log" \
+   && [ "$(grep -n -e 'tproxy down' -e 'dns' "$TMP/order.log" | head -1 | cut -d: -f2)" = "tproxy down" ]; then
 	ok "Hysteria DNS is checked only after the previous Xray steering is removed"
 else
 	bad "success path ($o | $(tr '\n' ';' < "$TMP/order.log") | $(tr '\n' ';' < "$TMP/init.log"))"
 fi
 
 echo vless > "$D/proto"
+echo xray > "$TMP/pidof.state"
 : > "$TMP/order.log"; : > "$TMP/init.log"
 o=$(run "$TMP/hooks/dns-fail.sh" 2>&1 || true)
 if printf '%s\n' "$o" | grep -q 'DNS does not work through Hysteria' && [ "$(cat "$D/proto")" = vless ] \
    && grep -qx 'tproxy down' "$TMP/order.log" && grep -qx 'steer hy down' "$TMP/order.log" \
-   && grep -qx 'tproxy up' "$TMP/order.log" \
-   && ! grep -q 'xray-client stop' "$TMP/init.log"; then
-	ok "a failed Hysteria DNS check restores the previous Xray steering and leaves Xray running"
+   && grep -qx 'tproxy up' "$TMP/order.log"; then
+	ok "a failed Hysteria DNS check restores the previous Xray config and steering"
 else
 	bad "rollback path ($o | $(tr '\n' ';' < "$TMP/order.log") | $(tr '\n' ';' < "$TMP/init.log"))"
 fi

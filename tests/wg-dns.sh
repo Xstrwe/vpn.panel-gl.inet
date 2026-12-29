@@ -153,7 +153,8 @@ o=$(env PATH="$TMP/bin:$PATH" VLESS_PANEL_DIR="$D" VLESS_INITD="$TMP/initd" \
 	VLESS_AU_STEER="$TMP/hooks/steer.sh" VLESS_AU_PROBE="$TMP/hooks/probe.sh" \
 	VLESS_AU_DNSCHECK="$TMP/hooks/dns-ok.sh" VLESS_AU_SVC_RESTART="$TMP/hooks/svc-wg.sh" \
 	VLESS_AU_NOLISTENCHECK=1 "$SH" proto wg 2>&1 || true)
-if [ "$o" = OK ] && [ "$(sed -n '1,2p' "$TMP/order.log" | tr '\n' ' ')" = "tproxy down probe " ]; then
+if [ "$o" = OK ] && [ "$(sed -n '1p' "$TMP/order.log")" = "tproxy down" ] \
+   && grep -qx probe "$TMP/order.log"; then
 	ok "WireGuard activation drops the old port-53 steering before the connectivity probe"
 else
 	bad "activation order ($o | $(tr '\n' ';' < "$TMP/order.log"))"

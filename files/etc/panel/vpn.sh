@@ -1377,9 +1377,18 @@ proto_ready(){
     *) return 1;;
   esac
 }
-# Stop the active protocol through its own down path so its DNS and steering are released.
-proto_stop_active(){
-  if is_native "$1"; then nat_stop "$1"; else xray_stop; fi
+xray_proto(){ case "$1" in vless|socks|http) return 0;; esac; return 1; }
+# Release the previous protocol's steering and DNS. An Xray-to-Xray switch drops
+# the steering table and waits for Xray to exit, without racing gen's xrestart.
+proto_release_active(){
+  if is_native "$1"; then
+    nat_stop "$1"
+  elif xray_proto "$1" && xray_proto "$2"; then
+    $D/tproxy.sh down >/dev/null 2>&1 || true
+    xstop
+  else
+    xray_stop
+  fi
 }
 # A failed switch must not leave the router without the previous protocol.
 proto_restore_active(){
@@ -1393,14 +1402,23 @@ proto_restore_active(){
   fi
   return 0
 }
-# Cardinal and the panel switch with `vpn.sh proto`. Stop the current protocol first
-# when the VPN is on, so the next protocol resolves its server with normal DNS.
+# Cardinal and the panel switch with `vpn.sh proto`. Release the current protocol first
+# unless the user turned the VPN off, so the next protocol resolves its server with normal DNS.
 proto_switch(){
   _prev=$PROTO
-  _stopped=0
-  if [ "$1" != "$_prev" ] && ! vpn_off && proto_ready "$1"; then
-    proto_stop_active "$_prev"
-    _stopped=1
+  _released=0
+  _was_running=0
+  nat_running "$_prev" && _was_running=1
+  _bak=""
+  if [ "$1" != "$_prev" ] && [ ! -f "$D/tproxy.disabled" ] && proto_ready "$1"; then
+    if xray_proto "$_prev"; then
+      _bak=/tmp/aurora-proto-bak-$$
+      mkdir -p "$_bak"
+      [ -f "$D/config.json" ] && cp -a "$D/config.json" "$_bak/config.json"
+      [ -f "$D/server_ip" ] && cp -a "$D/server_ip" "$_bak/server_ip"
+    fi
+    proto_release_active "$_prev" "$1"
+    _released=1
   fi
   _rc=0
   case "$1" in
@@ -1408,9 +1426,22 @@ proto_switch(){
     *) ( native_switch "$1" ) || _rc=$?;;
   esac
   if [ "$_rc" != 0 ]; then
-    [ "$_stopped" = 1 ] && proto_restore_active "$_prev"
+    if [ -n "$_bak" ]; then
+      [ -f "$_bak/config.json" ] && cp -a "$_bak/config.json" "$D/config.json"
+      if [ -f "$_bak/server_ip" ]; then cp -a "$_bak/server_ip" "$D/server_ip"; else rm -f "$D/server_ip"; fi
+      rm -rf "$_bak"
+    fi
+    echo "$_prev" > $D/proto
+    PROTO=$_prev
+    if [ "$_released" = 1 ] && [ "$_was_running" = 1 ]; then
+      proto_restore_active "$_prev"
+    elif [ "$_released" = 1 ]; then
+      # The previous service was already down. Keep it down after releasing its rules.
+      proto_release_active "$_prev" "$1"
+    fi
     return "$_rc"
   fi
+  [ -n "$_bak" ] && rm -rf "$_bak"
   return 0
 }
 SAVE_ONLY=""

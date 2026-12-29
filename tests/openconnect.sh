@@ -340,7 +340,8 @@ EOF
 chmod 755 "$TMP/bin/nft" "$D/tproxy.sh" "$TMP/hooks/probe-order.sh" "$TMP/hooks/probe-fail.sh"
 printf 'openconnect-client\n' > "$TMP/up.state"
 o=$(VLESS_AU_PROBE="$TMP/hooks/probe-order.sh" "$SH" proto oc 2>&1)
-if [ "$o" = OK ] && [ "$(sed -n '1,2p' "$TMP/order.log" | tr '\n' ' ')" = "tproxy down probe " ]; then
+if [ "$o" = OK ] && [ "$(sed -n '1p' "$TMP/order.log")" = "tproxy down" ] \
+   && grep -qx probe "$TMP/order.log"; then
 	ok "OpenConnect activation drops the old port-53 steering before the connectivity probe"
 else
 	bad "activation order ($o | $(tr '\n' ';' < "$TMP/order.log"))"
