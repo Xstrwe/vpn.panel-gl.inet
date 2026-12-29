@@ -17,6 +17,9 @@ pub const MSG_STATE: u8 = 2;
 pub const MSG_PROPOSE: u8 = 3;
 pub const MSG_ACK: u8 = 4;
 pub const MSG_COMMIT: u8 = 5;
+pub const MSG_REPORT_FAILURE: u8 = 6;
+pub const MSG_POLL_CLIENT: u8 = 7;
+pub const MSG_CLIENT_STATUS: u8 = 8;
 
 #[derive(Clone, Debug)]
 pub struct SessionKeys {
@@ -72,12 +75,38 @@ pub struct CommitMsg {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReportFailureMsg {
+    pub epoch: u64,
+    pub client: String,
+    pub failed: String,
+    pub started: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PollClientMsg {
+    pub epoch: u64,
+    pub protocol: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ClientStatusMsg {
+    pub epoch: u64,
+    pub client: String,
+    pub protocol: String,
+    pub running: u8,
+    pub connected: u8,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Message {
     GetState { client: String },
     State(StateMsg),
     Propose(ProposeMsg),
     Ack { epoch: u64, client: String },
     Commit(CommitMsg),
+    ReportFailure(ReportFailureMsg),
+    PollClient(PollClientMsg),
+    ClientStatus(ClientStatusMsg),
 }
 
 pub fn derive_psk(sync_token: &str) -> [u8; 32] {
@@ -241,6 +270,23 @@ pub fn encode_body(msg: &Message) -> Vec<u8> {
                 put_str(&mut body, &c.in_tunnel_address);
             }
         }
+        Message::ReportFailure(r) => {
+            put_u64(&mut body, r.epoch);
+            put_str(&mut body, &r.client);
+            put_str(&mut body, &r.failed);
+            put_str(&mut body, &r.started);
+        }
+        Message::PollClient(p) => {
+            put_u64(&mut body, p.epoch);
+            put_str(&mut body, &p.protocol);
+        }
+        Message::ClientStatus(s) => {
+            put_u64(&mut body, s.epoch);
+            put_str(&mut body, &s.client);
+            put_str(&mut body, &s.protocol);
+            body.push(s.running);
+            body.push(s.connected);
+        }
     }
     body
 }
@@ -252,6 +298,9 @@ pub fn msg_type(msg: &Message) -> u8 {
         Message::Propose(_) => MSG_PROPOSE,
         Message::Ack { .. } => MSG_ACK,
         Message::Commit(_) => MSG_COMMIT,
+        Message::ReportFailure(_) => MSG_REPORT_FAILURE,
+        Message::PollClient(_) => MSG_POLL_CLIENT,
+        Message::ClientStatus(_) => MSG_CLIENT_STATUS,
     }
 }
 
@@ -275,6 +324,9 @@ impl<'a> Cursor<'a> {
     fn u16(&mut self) -> io::Result<u16> {
         let b = self.take(2)?;
         Ok(u16::from_be_bytes([b[0], b[1]]))
+    }
+    fn u8(&mut self) -> io::Result<u8> {
+        Ok(self.take(1)?[0])
     }
     fn u64(&mut self) -> io::Result<u64> {
         let b = self.take(8)?;
@@ -333,6 +385,23 @@ pub fn decode_message(typ: u8, body: &[u8]) -> io::Result<Message> {
             wait_seconds: c.u16()?,
             activate_at_ms: c.u64()?,
             in_tunnel_address: c.optional_string()?,
+        }),
+        MSG_REPORT_FAILURE => Message::ReportFailure(ReportFailureMsg {
+            epoch: c.u64()?,
+            client: c.string()?,
+            failed: c.string()?,
+            started: c.string()?,
+        }),
+        MSG_POLL_CLIENT => Message::PollClient(PollClientMsg {
+            epoch: c.u64()?,
+            protocol: c.string()?,
+        }),
+        MSG_CLIENT_STATUS => Message::ClientStatus(ClientStatusMsg {
+            epoch: c.u64()?,
+            client: c.string()?,
+            protocol: c.string()?,
+            running: c.u8()?,
+            connected: c.u8()?,
         }),
         _ => return Err(io::Error::new(io::ErrorKind::InvalidData, "bad type")),
     };

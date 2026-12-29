@@ -1610,6 +1610,31 @@ cardinal-route)
   fi
   echo OK
   ;;
+cardinal-launch) case "$2" in
+    vless|socks|http|hy2|naive|wg|oc)
+      CARDINAL_COORD=1
+      export CARDINAL_COORD
+      case "$2" in
+        vless|socks|http)
+          SAVE_ONLY=1
+          gen "$D/link.txt" "$MODE" "$2" || true
+          SAVE_ONLY=
+          echo "$2" > $D/proto
+          PROTO=$2
+          $INITD/xray-client start >>/tmp/xray-restart.err 2>&1 || true
+          pidof xray >/dev/null 2>&1 || err "Xray did not launch"
+          ;;
+        hy2|naive|wg|oc)
+          echo "$2" > $D/proto
+          PROTO=$2
+          nat_start "$2" 0 || err "$2 did not launch"
+          nat_running "$2" || err "$2 did not launch"
+          ;;
+      esac
+      echo OK
+      ;;
+    *) err "cardinal-launch vless|hy2|naive|wg|oc|socks|http";;
+  esac;;
 cardinal-proto) case "$2" in
     vless|socks|http|hy2|naive|wg|oc)
       CARDINAL_COORD=1

@@ -591,6 +591,7 @@ case "\$1" in
   health) echo fail ;;
   release) echo release >> "\$log" ;;
   cardinal-proto) echo switched "\$2" >> "\$log"; exit 1 ;;
+  cardinal-launch) echo launch "\$2" >> "\$log"; exit 1 ;;
   proto) echo switched "\$2" >> "\$log"; exit 1 ;;
 esac
 EOF
@@ -607,8 +608,8 @@ sleep 5
 kill "$DAEMON_PID" 2>/dev/null || true
 wait "$DAEMON_PID" 2>/dev/null || true
 tries=$(grep -c '^switched hy2' "$TMP/vpn.log" || true)
-if [ "$tries" -ge 1 ] && [ "$tries" -le 3 ] && grep -q 'no protocol passed health after 3 attempts' "$STATUS"; then
-	ok "a failed committed-protocol activation stops after 3 attempts"
+if [ "$tries" -eq 1 ] && grep -q 'no protocol passed health after 3 attempts' "$STATUS"; then
+	ok "a failed committed-protocol activation tries that protocol once"
 else
 	bad "activation retries: tries=$tries log=$(tr '\n' ';' < "$TMP/vpn.log") st=$(cat "$STATUS" 2>/dev/null)"
 fi
@@ -694,6 +695,7 @@ case "\$1" in
   health) echo fail ;;
   release) ;;
   cardinal-proto) exit 1 ;;
+  cardinal-launch) exit 1 ;;
   proto) exit 1 ;;
 esac
 EOF
@@ -1034,6 +1036,7 @@ case "\$1" in
     fi
     exit 1
     ;;
+  cardinal-launch) exit 1 ;;
 esac
 EOF
 chmod 755 "$TMP/vpn.sh"
@@ -1085,5 +1088,130 @@ kill "$MOCK_PID" 2>/dev/null || true
 wait "$MOCK_PID" 2>/dev/null || true
 MOCK_PID=
 sleep 0.2
+
+# --- a failed committed start reports a launched candidate and waits for Cardinal ---
+: > "$TMP/vpn.log"
+echo vless > "$D/proto"
+rm -f "$D/cardinal.released" "$CARDINAL_MOCK_STATE"
+cat > "$TMP/vpn.sh" <<EOF
+#!/bin/sh
+D="$D"
+log="$TMP/vpn.log"
+echo "\$*" >> "\$log"
+proto=\$(cat "\$D/proto" 2>/dev/null || echo vless)
+case "\$1" in
+  status)
+    echo inst_xray=1
+    echo inst_hysteria=1
+    echo inst_naive=1
+    echo running=1
+    echo hysteria=0
+    echo naive=1
+    echo active_up=1
+    echo proto=\$proto
+    ;;
+  health)
+    [ "\$proto" = naive ] && echo ok || echo fail
+    ;;
+  release) echo release >> "\$log" ;;
+  cardinal-proto)
+    if [ "\$2" = hy2 ]; then echo switched hy2 >> "\$log"; exit 1; fi
+    echo "\$2" > "\$D/proto"
+    rm -f "\$D/cardinal.released"
+    echo switched "\$2" >> "\$log"
+    ;;
+  cardinal-launch)
+    echo "\$2" > "\$D/proto"
+    echo launch "\$2" >> "\$log"
+    ;;
+esac
+EOF
+chmod 755 "$TMP/vpn.sh"
+CARDINAL_MOCK_LOG=$TMP/mock-report.log CARDINAL_MOCK_FOLLOW_STARTED=1 \
+CARDINAL_MOCK_BIND=127.0.0.1:$PORT CARDINAL_MOCK_TOKEN=$TOKEN CARDINAL_MOCK_ACTIVE=hysteria2 \
+CARDINAL_MOCK_EPOCH=41 CARDINAL_MOCK_SOCKS=127.0.0.1:$SOCKS \
+	"$BIN" mock-server >"$TMP/mock-report.err" 2>&1 &
+MOCK_PID=$!
+sleep 0.3
+CARDINAL_MOCK_TLS=1 CARDINAL_MOCK_CERT="$TMP/cert.pem" CARDINAL_MOCK_KEY="$TMP/key.pem" \
+CARDINAL_MOCK_FOLLOW_STARTED=1 CARDINAL_MOCK_BIND=127.0.0.1:$FALL CARDINAL_MOCK_TOKEN=$TOKEN \
+CARDINAL_MOCK_ACTIVE=hysteria2 CARDINAL_MOCK_EPOCH=41 \
+	"$BIN" mock-server >"$TMP/tls-report.log" 2>&1 &
+TLS_PID=$!
+sleep 0.2
+CARDINAL_IDLE_SECS=1 "$BIN" daemon >"$TMP/daemon-report.log" 2>&1 &
+DAEMON_PID=$!
+i=0
+while [ $i -lt 40 ]; do
+	grep -q '^switched naive' "$TMP/vpn.log" && break
+	i=$((i+1)); sleep 0.2
+done
+kill "$DAEMON_PID" 2>/dev/null || true
+wait "$DAEMON_PID" 2>/dev/null || true
+kill "$TLS_PID" 2>/dev/null || true
+TLS_PID=
+if grep -q '^launch naive' "$TMP/vpn.log" && grep -q '^failure 41 hysteria2 naive' "$TMP/mock-report.log" \
+   && grep -q '^switched naive' "$TMP/vpn.log" && [ "$(cat "$D/proto")" = naive ]; then
+	ok "a failed committed start reports the launched candidate and connects it after Cardinal commits"
+else
+	bad "report failure: proto=$(cat "$D/proto") log=$(tr '\n' ';' < "$TMP/vpn.log") mock=$(tr '\n' ';' < "$TMP/mock-report.log") daemon=$(cat "$TMP/daemon-report.log")"
+fi
+kill "$MOCK_PID" 2>/dev/null || true
+wait "$MOCK_PID" 2>/dev/null || true
+MOCK_PID=
+sleep 0.2
+
+# --- PollClient is answered with ClientStatus ---
+: > "$TMP/vpn.log"
+echo naive > "$D/proto"
+rm -f "$D/cardinal.released" "$CARDINAL_MOCK_STATE" "$TMP/mock-poll.log"
+cat > "$TMP/vpn.sh" <<EOF
+#!/bin/sh
+D="$D"
+log="$TMP/vpn.log"
+echo "\$*" >> "\$log"
+proto=\$(cat "\$D/proto" 2>/dev/null || echo naive)
+case "\$1" in
+  status)
+    echo inst_naive=1
+    echo naive=1
+    echo active_up=1
+    echo proto=\$proto
+    ;;
+  health) echo ok ;;
+esac
+EOF
+chmod 755 "$TMP/vpn.sh"
+CARDINAL_MOCK_LOG=$TMP/mock-poll.log CARDINAL_MOCK_POLL=naive \
+CARDINAL_MOCK_BIND=127.0.0.1:$PORT CARDINAL_MOCK_TOKEN=$TOKEN CARDINAL_MOCK_ACTIVE=naive \
+CARDINAL_MOCK_EPOCH=42 CARDINAL_MOCK_SOCKS=127.0.0.1:$SOCKS \
+	"$BIN" mock-server >"$TMP/mock-poll.err" 2>&1 &
+MOCK_PID=$!
+sleep 0.4
+CARDINAL_MOCK_TLS=1 CARDINAL_MOCK_CERT="$TMP/cert.pem" CARDINAL_MOCK_KEY="$TMP/key.pem" \
+CARDINAL_MOCK_LOG=$TMP/mock-poll.log CARDINAL_MOCK_POLL=naive \
+CARDINAL_MOCK_BIND=127.0.0.1:$FALL CARDINAL_MOCK_TOKEN=$TOKEN CARDINAL_MOCK_ACTIVE=naive \
+CARDINAL_MOCK_EPOCH=42 \
+	"$BIN" mock-server >"$TMP/tls-poll.err" 2>&1 &
+TLS_PID=$!
+sleep 0.3
+CARDINAL_IDLE_SECS=1 "$BIN" daemon >"$TMP/daemon-poll.log" 2>&1 &
+DAEMON_PID=$!
+i=0
+while [ $i -lt 30 ]; do
+	grep -q '^clientstatus 42 naive 1 1' "$TMP/mock-poll.log" && break
+	i=$((i+1)); sleep 0.2
+done
+kill "$DAEMON_PID" 2>/dev/null || true
+wait "$DAEMON_PID" 2>/dev/null || true
+kill "$TLS_PID" 2>/dev/null || true
+TLS_PID=
+if grep -q '^clientstatus 42 naive 1 1' "$TMP/mock-poll.log" 2>/dev/null; then
+	ok "PollClient is answered with ClientStatus for the local protocol"
+else
+	bad "poll: mock=$(tr '\n' ';' < "$TMP/mock-poll.log" 2>/dev/null) err=$(cat "$TMP/mock-poll.err" 2>/dev/null) tls=$(cat "$TMP/tls-poll.err" 2>/dev/null) daemon=$(cat "$TMP/daemon-poll.log" 2>/dev/null)"
+fi
+kill "$MOCK_PID" 2>/dev/null || true
+MOCK_PID=
 
 if [ "$fail" -eq 0 ]; then echo "All Cardinal v2 tests passed."; else echo "$fail Cardinal v2 test(s) failed." >&2; exit 1; fi

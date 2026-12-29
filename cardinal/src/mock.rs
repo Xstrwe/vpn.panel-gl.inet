@@ -74,6 +74,15 @@ fn handle(mut stream: TcpStream, psk: [u8; 32], plan: Arc<Mutex<MockPlan>>, log:
                 if let Some(p) = propose {
                     let _ = write_frame(&mut stream, &keys.s2c, &mut frames, &Message::Propose(p));
                 }
+                if let Ok(protocol) = std::env::var("CARDINAL_MOCK_POLL") {
+                    let epoch = plan.lock().unwrap().state.epoch;
+                    let _ = write_frame(
+                        &mut stream,
+                        &keys.s2c,
+                        &mut frames,
+                        &Message::PollClient(crate::proto::PollClientMsg { epoch, protocol }),
+                    );
+                }
             }
             Message::Ack { epoch, client } => {
                 log.lock().unwrap().push(format!("ack {epoch} {client}"));
@@ -96,6 +105,58 @@ fn handle(mut stream: TcpStream, psk: [u8; 32], plan: Arc<Mutex<MockPlan>>, log:
                     }
                     let _ = write_frame(&mut stream, &keys.s2c, &mut frames, &Message::Commit(c));
                 }
+            }
+            Message::ReportFailure(r) => {
+                log.lock().unwrap().push(format!(
+                    "failure {} {} {}",
+                    r.epoch, r.failed, r.started
+                ));
+                if let Ok(path) = std::env::var("CARDINAL_MOCK_LOG") {
+                    let _ = std::fs::OpenOptions::new()
+                        .create(true)
+                        .append(true)
+                        .open(path)
+                        .and_then(|mut f| writeln!(f, "failure {} {} {}", r.epoch, r.failed, r.started));
+                }
+                let state = mock_state(&plan);
+                let _ = write_frame(&mut stream, &keys.s2c, &mut frames, &Message::State(state));
+                if std::env::var("CARDINAL_MOCK_FOLLOW_STARTED").ok().as_deref() == Some("1") {
+                    let mut plan = plan.lock().unwrap();
+                    plan.state.active_protocol = r.started.clone();
+                    plan.state.phase = "confirming".into();
+                    plan.state.next_protocol.clear();
+                    let commit = CommitMsg {
+                        epoch: r.epoch,
+                        current_protocol: r.failed.clone(),
+                        next_protocol: r.started.clone(),
+                        wait_seconds: 0,
+                        activate_at_ms: 0,
+                        in_tunnel_address: plan.state.in_tunnel_address.clone(),
+                    };
+                    drop(plan);
+                    let _ = write_frame(&mut stream, &keys.s2c, &mut frames, &Message::Commit(commit));
+                }
+            }
+            Message::ClientStatus(s) => {
+                log.lock().unwrap().push(format!(
+                    "clientstatus {} {} {} {}",
+                    s.epoch, s.protocol, s.running, s.connected
+                ));
+                if let Ok(path) = std::env::var("CARDINAL_MOCK_LOG") {
+                    let _ = std::fs::OpenOptions::new()
+                        .create(true)
+                        .append(true)
+                        .open(path)
+                        .and_then(|mut f| {
+                            writeln!(
+                                f,
+                                "clientstatus {} {} {} {}",
+                                s.epoch, s.protocol, s.running, s.connected
+                            )
+                        });
+                }
+                let state = mock_state(&plan);
+                let _ = write_frame(&mut stream, &keys.s2c, &mut frames, &Message::State(state));
             }
             other => {
                 log.lock().unwrap().push(format!("other {other:?}"));
@@ -191,6 +252,15 @@ fn handle_stream<S: Read + Write>(
                 if let Some(p) = propose {
                     let _ = write_frame(stream, &keys.s2c, &mut frames, &Message::Propose(p));
                 }
+                if let Ok(protocol) = std::env::var("CARDINAL_MOCK_POLL") {
+                    let epoch = plan.lock().unwrap().state.epoch;
+                    let _ = write_frame(
+                        stream,
+                        &keys.s2c,
+                        &mut frames,
+                        &Message::PollClient(crate::proto::PollClientMsg { epoch, protocol }),
+                    );
+                }
             }
             Message::Ack { epoch, client } => {
                 log.lock().unwrap().push(format!("ack {epoch} {client}"));
@@ -207,6 +277,37 @@ fn handle_stream<S: Read + Write>(
                     }
                     let _ = write_frame(stream, &keys.s2c, &mut frames, &Message::Commit(c));
                 }
+            }
+            Message::ReportFailure(r) => {
+                log.lock().unwrap().push(format!(
+                    "failure {} {} {}",
+                    r.epoch, r.failed, r.started
+                ));
+                let state = mock_state(&plan);
+                let _ = write_frame(stream, &keys.s2c, &mut frames, &Message::State(state));
+                if std::env::var("CARDINAL_MOCK_FOLLOW_STARTED").ok().as_deref() == Some("1") {
+                    let mut plan = plan.lock().unwrap();
+                    plan.state.active_protocol = r.started.clone();
+                    plan.state.phase = "confirming".into();
+                    let commit = CommitMsg {
+                        epoch: r.epoch,
+                        current_protocol: r.failed.clone(),
+                        next_protocol: r.started.clone(),
+                        wait_seconds: 0,
+                        activate_at_ms: 0,
+                        in_tunnel_address: plan.state.in_tunnel_address.clone(),
+                    };
+                    drop(plan);
+                    let _ = write_frame(stream, &keys.s2c, &mut frames, &Message::Commit(commit));
+                }
+            }
+            Message::ClientStatus(s) => {
+                log.lock().unwrap().push(format!(
+                    "clientstatus {} {} {} {}",
+                    s.epoch, s.protocol, s.running, s.connected
+                ));
+                let state = mock_state(&plan);
+                let _ = write_frame(stream, &keys.s2c, &mut frames, &Message::State(state));
             }
             other => {
                 log.lock().unwrap().push(format!("other {other:?}"));
