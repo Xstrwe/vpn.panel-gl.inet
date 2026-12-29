@@ -248,4 +248,145 @@ else
 	bad "wg store: $(cat "$WGDIR/wg.json" 2>/dev/null)"
 fi
 
+# --- a silent established session is detected and the daemon reconnects ---
+kill "$MOCK_PID" 2>/dev/null || true
+MOCK_PID=
+echo vless > "$D/proto"
+rm -f "$D/tproxy.disabled"
+: > "$STATUS"
+CARDINAL_MOCK_HOLD=1 CARDINAL_MOCK_BIND=127.0.0.1:$PORT CARDINAL_MOCK_TOKEN=$TOKEN \
+CARDINAL_MOCK_ACTIVE=vless CARDINAL_MOCK_EPOCH=4 CARDINAL_MOCK_SOCKS=127.0.0.1:$SOCKS \
+	"$BIN" mock-server >"$TMP/mock-hold.log" 2>&1 &
+MOCK_PID=$!
+sleep 0.3
+CARDINAL_IDLE_SECS=1 "$BIN" daemon >"$TMP/daemon-hold.log" 2>&1 &
+DAEMON_PID=$!
+i=0
+first=""
+while [ $i -lt 40 ]; do
+	first=$(sed -n 's/.*"checked_at":"\([^"]*\)".*/\1/p' "$STATUS" 2>/dev/null)
+	[ -n "$first" ] && break
+	i=$((i+1)); sleep 0.2
+done
+sleep 4
+second=$(sed -n 's/.*"checked_at":"\([^"]*\)".*/\1/p' "$STATUS" 2>/dev/null)
+kill "$DAEMON_PID" 2>/dev/null || true
+wait "$DAEMON_PID" 2>/dev/null || true
+if [ -n "$first" ] && [ -n "$second" ] && [ "$first" != "$second" ] && grep -q '"ok":true' "$STATUS"; then
+	ok "a silent Cardinal session is detected and the daemon reconnects"
+else
+	bad "stale session: first=$first second=$second st=$(cat "$STATUS" 2>/dev/null) mock=$(cat "$TMP/mock-hold.log")"
+fi
+kill "$MOCK_PID" 2>/dev/null || true
+MOCK_PID=
+
+# --- reconnect follows the server's committed protocol, not a pending proposal ---
+echo vless > "$D/proto"
+: > "$TMP/vpn.log"
+CARDINAL_MOCK_BIND=127.0.0.1:$PORT CARDINAL_MOCK_TOKEN=$TOKEN CARDINAL_MOCK_ACTIVE=hysteria2 \
+CARDINAL_MOCK_EPOCH=6 CARDINAL_MOCK_SOCKS=127.0.0.1:$SOCKS \
+	"$BIN" mock-server >"$TMP/mock-recon.log" 2>&1 &
+MOCK_PID=$!
+sleep 0.3
+CARDINAL_IDLE_SECS=2 "$BIN" daemon >"$TMP/daemon-recon.log" 2>&1 &
+DAEMON_PID=$!
+i=0
+while [ $i -lt 40 ]; do
+	[ "$(cat "$D/proto")" = hy2 ] && break
+	i=$((i+1)); sleep 0.2
+done
+kill "$DAEMON_PID" 2>/dev/null || true
+wait "$DAEMON_PID" 2>/dev/null || true
+if [ "$(cat "$D/proto")" = hy2 ] && grep -q '^proto hy2' "$TMP/vpn.log"; then
+	ok "after connecting, the daemon follows the server committed protocol"
+else
+	bad "reconcile: proto=$(cat "$D/proto") log=$(tr '\n' ';' < "$TMP/vpn.log") st=$(cat "$STATUS" 2>/dev/null)"
+fi
+kill "$MOCK_PID" 2>/dev/null || true
+MOCK_PID=
+
+echo vless > "$D/proto"
+: > "$TMP/vpn.log"
+CARDINAL_MOCK_NO_COMMIT=1 CARDINAL_MOCK_BIND=127.0.0.1:$PORT CARDINAL_MOCK_TOKEN=$TOKEN \
+CARDINAL_MOCK_ACTIVE=vless CARDINAL_MOCK_NEXT=hysteria2 CARDINAL_MOCK_EPOCH=7 CARDINAL_MOCK_WAIT=1 \
+CARDINAL_MOCK_SOCKS=127.0.0.1:$SOCKS \
+	"$BIN" mock-server >"$TMP/mock-prop.log" 2>&1 &
+MOCK_PID=$!
+sleep 0.3
+CARDINAL_IDLE_SECS=2 "$BIN" daemon >"$TMP/daemon-prop.log" 2>&1 &
+DAEMON_PID=$!
+sleep 2
+kill "$DAEMON_PID" 2>/dev/null || true
+wait "$DAEMON_PID" 2>/dev/null || true
+if [ "$(cat "$D/proto")" = vless ] && ! grep -q '^proto hy2' "$TMP/vpn.log"; then
+	ok "an uncommitted proposal does not switch the router"
+else
+	bad "proposal switch: proto=$(cat "$D/proto") log=$(tr '\n' ';' < "$TMP/vpn.log")"
+fi
+kill "$MOCK_PID" 2>/dev/null || true
+MOCK_PID=
+
+echo vless > "$D/proto"
+touch "$D/tproxy.disabled"
+: > "$TMP/vpn.log"
+CARDINAL_MOCK_TLS=1 CARDINAL_MOCK_CERT="$TMP/cert.pem" CARDINAL_MOCK_KEY="$TMP/key.pem" \
+CARDINAL_MOCK_BIND=127.0.0.1:$FALL CARDINAL_MOCK_TOKEN=$TOKEN CARDINAL_MOCK_ACTIVE=hysteria2 \
+CARDINAL_MOCK_EPOCH=8 \
+	"$BIN" mock-server >"$TMP/mock-off.log" 2>&1 &
+TLS_PID=$!
+sleep 0.3
+CARDINAL_IDLE_SECS=2 "$BIN" daemon >"$TMP/daemon-off.log" 2>&1 &
+DAEMON_PID=$!
+sleep 2
+kill "$DAEMON_PID" 2>/dev/null || true
+wait "$DAEMON_PID" 2>/dev/null || true
+if [ "$(cat "$D/proto")" = vless ] && ! grep -q '^proto ' "$TMP/vpn.log"; then
+	ok "reconnect does not switch protocol while the VPN is off"
+else
+	bad "vpn off reconcile: proto=$(cat "$D/proto") log=$(tr '\n' ';' < "$TMP/vpn.log")"
+fi
+kill "$TLS_PID" 2>/dev/null || true
+TLS_PID=
+rm -f "$D/tproxy.disabled"
+
+# --- a failed activation is not retried forever ---
+echo vless > "$D/proto"
+: > "$TMP/vpn.log"
+cat > "$TMP/vpn.sh" <<EOF
+#!/bin/sh
+D="$D"
+log="$TMP/vpn.log"
+echo "\$*" >> "\$log"
+proto=\$(cat "\$D/proto" 2>/dev/null || echo vless)
+case "\$1" in
+  status)
+    echo inst_xray=1
+    echo inst_hysteria=1
+    echo active_up=1
+    echo proto=\$proto
+    ;;
+  health) echo fail ;;
+  proto) echo switched "\$2" >> "\$log"; exit 1 ;;
+esac
+EOF
+chmod 755 "$TMP/vpn.sh"
+CARDINAL_MOCK_BIND=127.0.0.1:$PORT CARDINAL_MOCK_TOKEN=$TOKEN CARDINAL_MOCK_ACTIVE=hysteria2 \
+CARDINAL_MOCK_EPOCH=9 CARDINAL_MOCK_SOCKS=127.0.0.1:$SOCKS \
+	"$BIN" mock-server >"$TMP/mock-fail.log" 2>&1 &
+MOCK_PID=$!
+sleep 0.3
+CARDINAL_IDLE_SECS=1 VPS_SYNC_ATTEMPT_PAUSE=0 "$BIN" daemon >"$TMP/daemon-fail.log" 2>&1 &
+DAEMON_PID=$!
+sleep 5
+kill "$DAEMON_PID" 2>/dev/null || true
+wait "$DAEMON_PID" 2>/dev/null || true
+tries=$(grep -c '^proto hy2' "$TMP/vpn.log" || true)
+if [ "$tries" -ge 1 ] && [ "$tries" -le 3 ] && grep -q 'no protocol passed health after 3 attempts' "$STATUS"; then
+	ok "a failed committed-protocol activation stops after 3 attempts"
+else
+	bad "activation retries: tries=$tries log=$(tr '\n' ';' < "$TMP/vpn.log") st=$(cat "$STATUS" 2>/dev/null)"
+fi
+kill "$MOCK_PID" 2>/dev/null || true
+MOCK_PID=
+
 if [ "$fail" -eq 0 ]; then echo "All Cardinal v2 tests passed."; else echo "$fail Cardinal v2 test(s) failed." >&2; exit 1; fi

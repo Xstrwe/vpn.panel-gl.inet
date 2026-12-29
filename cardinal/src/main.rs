@@ -60,7 +60,9 @@ fn main() {
                         deadline_ms: 0,
                     })
                 },
-                commit: if next.is_empty() {
+                commit: if next.is_empty()
+                    || env::var("CARDINAL_MOCK_NO_COMMIT").ok().as_deref() == Some("1")
+                {
                     None
                 } else {
                     Some(CommitMsg {

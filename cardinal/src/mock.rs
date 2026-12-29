@@ -16,13 +16,24 @@ pub struct MockPlan {
     pub commit_delay_ms: u64,
 }
 
+fn hold_silent() -> bool {
+    std::env::var("CARDINAL_MOCK_HOLD").ok().as_deref() == Some("1")
+}
+
 fn handle(mut stream: TcpStream, psk: [u8; 32], plan: Arc<Mutex<MockPlan>>, log: Arc<Mutex<Vec<String>>>) {
     let _ = stream.set_read_timeout(Some(Duration::from_secs(15)));
     let (keys, mut frames) = match server_handshake(&mut stream, &psk) {
         Ok(v) => v,
         Err(_) => return,
     };
+    let mut answered = false;
     loop {
+        if answered && hold_silent() {
+            // Keep the accepted socket open and stop answering. The client sees
+            // an established connection that no longer carries Cardinal frames.
+            thread::sleep(Duration::from_secs(30));
+            continue;
+        }
         let msg = match read_frame(&mut stream, &keys.c2s, &mut frames) {
             Ok(m) => m,
             Err(_) => break,
@@ -34,6 +45,7 @@ fn handle(mut stream: TcpStream, psk: [u8; 32], plan: Arc<Mutex<MockPlan>>, log:
                 if write_frame(&mut stream, &keys.s2c, &mut frames, &Message::State(state)).is_err() {
                     break;
                 }
+                answered = true;
                 let propose = plan.lock().unwrap().propose.clone();
                 if let Some(p) = propose {
                     let _ = write_frame(&mut stream, &keys.s2c, &mut frames, &Message::Propose(p));
@@ -114,7 +126,12 @@ fn handle_stream<S: Read + Write>(
         Ok(v) => v,
         Err(_) => return,
     };
+    let mut answered = false;
     loop {
+        if answered && hold_silent() {
+            thread::sleep(Duration::from_secs(30));
+            continue;
+        }
         let msg = match read_frame(stream, &keys.c2s, &mut frames) {
             Ok(m) => m,
             Err(_) => break,
@@ -126,6 +143,7 @@ fn handle_stream<S: Read + Write>(
                 if write_frame(stream, &keys.s2c, &mut frames, &Message::State(state)).is_err() {
                     break;
                 }
+                answered = true;
                 let propose = plan.lock().unwrap().propose.clone();
                 if let Some(p) = propose {
                     let _ = write_frame(stream, &keys.s2c, &mut frames, &Message::Propose(p));

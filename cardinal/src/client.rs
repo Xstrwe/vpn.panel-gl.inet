@@ -573,6 +573,13 @@ fn handle_commit(cfg: &Config, sess: &Session, c: &CommitMsg) -> io::Result<()> 
     // Wait exactly wait_seconds while the server stops the old protocol
     // and starts the new one. Do not switch the router before that.
     thread::sleep(Duration::from_secs(wait as u64));
+    activate_committed(cfg, sess, c, wait);
+    Ok(())
+}
+
+// Switch to a protocol the server has already committed. Used by CommitSwitch
+// and by a reconnect that finds the router on a different committed protocol.
+fn activate_committed(cfg: &Config, sess: &Session, c: &CommitMsg, wait: u16) {
     if !vpn_on(cfg) {
         write_status(
             cfg,
@@ -586,10 +593,10 @@ fn handle_commit(cfg: &Config, sess: &Session, c: &CommitMsg) -> io::Result<()> 
             wait,
             sess.via,
         );
-        return Ok(());
+        return;
     }
     let Some(local) = local_proto(&c.next_protocol) else {
-        return Ok(());
+        return;
     };
     let mut ok = false;
     for _ in 0..3 {
@@ -635,10 +642,70 @@ fn handle_commit(cfg: &Config, sess: &Session, c: &CommitMsg) -> io::Result<()> 
         // write_status preserves previous ip_blocked; force true after.
         set_blocked(cfg, true);
     }
-    Ok(())
 }
 
-fn session_loop(cfg: &Config, mut sess: Session, once: bool, stay_for_switch: bool) -> io::Result<StateMsg> {
+fn switch_pending(phase: &str) -> bool {
+    matches!(phase, "proposing" | "committing")
+}
+
+fn idle_timeout() -> Duration {
+    let secs = std::env::var("CARDINAL_IDLE_SECS")
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+        .unwrap_or(30);
+    Duration::from_secs(secs.max(1))
+}
+
+// Follow the server's committed protocol when this session learned it from State
+// rather than from CommitSwitch. An uncommitted proposal, a pending switch, a
+// user-disabled VPN, and an epoch that already failed activation are left alone.
+fn reconcile_committed(
+    cfg: &Config,
+    sess: &Session,
+    state: &StateMsg,
+    attempted: &mut Option<u64>,
+) {
+    if switch_pending(&state.phase) {
+        return;
+    }
+    if state.phase != "idle" && state.phase != "switched" {
+        return;
+    }
+    let local = remote_proto(st_get(&vpn_status(cfg), "proto"));
+    if state.active_protocol.is_empty() || state.active_protocol == local {
+        return;
+    }
+    if *attempted == Some(state.epoch) {
+        return;
+    }
+    if !vpn_on(cfg) {
+        return;
+    }
+    let commit = CommitMsg {
+        epoch: state.epoch,
+        current_protocol: local,
+        next_protocol: state.active_protocol.clone(),
+        wait_seconds: state.wait_seconds,
+        activate_at_ms: state.activate_at_ms,
+    };
+    let wait = if commit.wait_seconds == 0 {
+        60
+    } else {
+        commit.wait_seconds
+    };
+    activate_committed(cfg, sess, &commit, wait);
+    // One activation cycle per epoch. A failed cycle must not run again on the
+    // next reconnect.
+    *attempted = Some(state.epoch);
+}
+
+fn session_loop(
+    cfg: &Config,
+    mut sess: Session,
+    once: bool,
+    stay_for_switch: bool,
+    attempted: &mut Option<u64>,
+) -> io::Result<StateMsg> {
     write_frame(
         &mut sess.stream,
         &sess.keys.c2s,
@@ -656,18 +723,48 @@ fn session_loop(cfg: &Config, mut sess: Session, once: bool, stay_for_switch: bo
         deadline_ms: 0,
         activate_at_ms: 0,
     };
-    let idle = Duration::from_secs(if once { 3 } else { 30 });
+    let idle = if once {
+        Duration::from_secs(3)
+    } else {
+        idle_timeout()
+    };
     sess.stream.set_timeouts(idle);
+    let mut probe_outstanding = false;
     loop {
         match read_frame(&mut sess.stream, &sess.keys.s2c, &mut sess.frames) {
             Ok(Message::State(s)) => {
+                probe_outstanding = false;
                 apply_state(cfg, &s, sess.via, "");
+                if !once {
+                    reconcile_committed(cfg, &sess, &s, attempted);
+                    let local = remote_proto(st_get(&vpn_status(cfg), "proto"));
+                    if *attempted == Some(s.epoch)
+                        && !s.active_protocol.is_empty()
+                        && s.active_protocol != local
+                        && vpn_on(cfg)
+                    {
+                        write_status(
+                            cfg,
+                            false,
+                            "no protocol passed health after 3 attempts",
+                            &local,
+                            &s.active_protocol,
+                            Some(s.epoch),
+                            "switched",
+                            &s.active_protocol,
+                            s.wait_seconds,
+                            sess.via,
+                        );
+                        set_blocked(cfg, true);
+                    }
+                }
                 last = s;
                 if once && !stay_for_switch {
                     return Ok(last);
                 }
             }
             Ok(Message::Propose(p)) => {
+                probe_outstanding = false;
                 handle_propose(cfg, &mut sess, &p)?;
                 if once && !stay_for_switch {
                     return Ok(last);
@@ -675,10 +772,13 @@ fn session_loop(cfg: &Config, mut sess: Session, once: bool, stay_for_switch: bo
             }
             Ok(Message::Commit(c)) => {
                 handle_commit(cfg, &sess, &c)?;
+                *attempted = Some(c.epoch);
                 // Tunnel may drop while the server switches protocols.
                 return Ok(last);
             }
-            Ok(_) => {}
+            Ok(_) => {
+                probe_outstanding = false;
+            }
             Err(e)
                 if e.kind() == io::ErrorKind::WouldBlock
                     || e.kind() == io::ErrorKind::TimedOut
@@ -693,11 +793,24 @@ fn session_loop(cfg: &Config, mut sess: Session, once: bool, stay_for_switch: bo
                 if once && stay_for_switch && e.kind() == io::ErrorKind::TimedOut {
                     return Ok(last);
                 }
-                // Keep the persistent session alive; a timeout is not a drop
-                // unless the socket is actually closed.
                 if e.kind() == io::ErrorKind::UnexpectedEof {
                     return Err(e);
                 }
+                // A persistent session can be quiet while the server has nothing
+                // to push. Probe with GetState. A second timeout means the peer
+                // is gone or silent, so the daemon must reconnect.
+                if probe_outstanding {
+                    return Err(e);
+                }
+                write_frame(
+                    &mut sess.stream,
+                    &sess.keys.c2s,
+                    &mut sess.frames,
+                    &Message::GetState {
+                        client: cfg.client_name.clone(),
+                    },
+                )?;
+                probe_outstanding = true;
             }
             Err(e) => return Err(e),
         }
@@ -721,7 +834,10 @@ pub fn peek_or_poll(once_timeout: Duration, stay_for_switch: bool) -> i32 {
         );
         return 1;
     }
-    match open_session(&cfg, once_timeout).and_then(|s| session_loop(&cfg, s, true, stay_for_switch)) {
+    let mut attempted = None;
+    match open_session(&cfg, once_timeout)
+        .and_then(|s| session_loop(&cfg, s, true, stay_for_switch, &mut attempted))
+    {
         Ok(_) => 0,
         Err(e) => {
             write_status(
@@ -749,13 +865,16 @@ pub fn reset() -> i32 {
 
 pub fn daemon() -> i32 {
     let mut backoff = 1u64;
+    let mut attempted = None;
     loop {
         let cfg = Config::load();
         if !cfg.enabled || !cfg.have_creds() {
             thread::sleep(Duration::from_secs(cfg.interval_sec.max(1)));
             continue;
         }
-        match open_session(&cfg, Duration::from_secs(8)).and_then(|s| session_loop(&cfg, s, false, true)) {
+        match open_session(&cfg, Duration::from_secs(8))
+            .and_then(|s| session_loop(&cfg, s, false, true, &mut attempted))
+        {
             Ok(_) => backoff = 1,
             Err(_) => {
                 thread::sleep(Duration::from_secs(backoff));
